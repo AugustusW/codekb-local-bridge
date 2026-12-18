@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-18)
 
 First working version, tested against CodeKB v1.2.1 on macOS with Docker Desktop.
 
@@ -14,3 +14,6 @@ First working version, tested against CodeKB v1.2.1 on macOS with Docker Desktop
 - `scripts/preflight.sh`: checks CodeKB's endpoints and model ID before a space is created, without Claude calls.
 - End-to-end script with three negative controls (`scripts/e2e.sh`).
 - `scripts/analyze_zip.sh`: analyse a zip (private code) through CodeKB's upload API.
+- `bedrock` model backend: forwards CodeKB's `InvokeModel` to Amazon Bedrock unchanged,
+  re-signed with your AWS credentials (IAM key pair or Bedrock API key), with the same limits.
+  `compose.bedrock.yaml` override. **Not tested against real AWS.**

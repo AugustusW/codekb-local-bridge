@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -103,3 +104,69 @@ def test_storage_accepts_virtual_hosted_bucket_names(compose):
     domain = next(a for a in storage["command"] if a.startswith("-s3.domainName="))
     assert set(domain.split("=", 1)[1].split(",")) == {"host.docker.internal", "storage"}
     assert "codekb-files.storage" in storage["networks"]["front"]["aliases"]
+
+
+def _bedrock_config(tmp_path, credential_var: str | None = None) -> dict:
+    for f in ("compose.yaml", "compose.bedrock.yaml", "Dockerfile"):
+        shutil.copy(ROOT / f, tmp_path / f)
+    shutil.copy(ROOT / "examples" / "bridge.env.example", tmp_path / ".env.bridge")
+    env = {
+        **os.environ,
+        "BRIDGE_SECRETS_DIR": str(tmp_path / "secrets"),
+        # No Anthropic key file anywhere: the bedrock stack must not need one.
+        "BRIDGE_ANTHROPIC_KEY_PATH": str(tmp_path / "missing" / "anthropic_api_key"),
+        "BRIDGE_BEDROCK_SECRET_PATH": str(tmp_path / "secrets" / "bedrock_credential"),
+    }
+    env.pop("BRIDGE_BEDROCK_CREDENTIAL", None)
+    if credential_var:
+        env["BRIDGE_BEDROCK_CREDENTIAL"] = credential_var
+    r = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "-f",
+            "compose.yaml",
+            "-f",
+            "compose.bedrock.yaml",
+            "config",
+            "--format",
+            "json",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
+def test_bedrock_override_mounts_bedrock_secret_only(tmp_path):
+    cfg = _bedrock_config(tmp_path)
+    bridge = cfg["services"]["bridge"]
+    mounted = {s["source"] for s in bridge["secrets"]}
+    base = set(yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["bridge"]["secrets"])
+    assert mounted == (base - {"anthropic_api_key"}) | {"bedrock_credential"}
+    assert "anthropic_api_key" not in cfg["secrets"]
+    env = bridge["environment"]
+    assert env["BRIDGE_LLM_BACKEND"] == "bedrock"
+    assert env["BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE"] == "/run/secrets/bedrock_credential"
+    assert "BRIDGE_BEDROCK_BEARER_TOKEN_FILE" not in env
+    assert cfg["secrets"]["bedrock_credential"]["file"].endswith("/secrets/bedrock_credential")
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
+def test_bedrock_override_bearer_mode(tmp_path):
+    env = _bedrock_config(tmp_path, "BRIDGE_BEDROCK_BEARER_TOKEN_FILE")["services"]["bridge"]["environment"]
+    assert env["BRIDGE_BEDROCK_BEARER_TOKEN_FILE"] == "/run/secrets/bedrock_credential"
+    assert "BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE" not in env
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker not installed")
+def test_bedrock_override_keeps_loopback_ports_and_no_restart(tmp_path):
+    cfg = _bedrock_config(tmp_path)
+    for name, svc in cfg["services"].items():
+        for port in svc.get("ports", []):
+            assert port.get("host_ip") == "127.0.0.1", (name, port)
+        assert svc.get("restart") == "no", name

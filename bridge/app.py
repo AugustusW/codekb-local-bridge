@@ -30,6 +30,7 @@ def create_app(
     llm=None,
     now: Callable[[], float] = time.time,
     run_startup_checks: bool = False,
+    http_clients: tuple = (),
 ) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -44,6 +45,8 @@ def create_app(
         try:
             yield
         finally:
+            for c in http_clients:
+                await c.aclose()
             if store is not None:
                 await store.close()
             if ledger is not None:
@@ -105,6 +108,24 @@ def app_from_env() -> FastAPI:
     # httpx logs every request URL at INFO (every health check pings Ollama); keep it to warnings.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     settings = load_settings()
+    embed_client = httpx.AsyncClient()
+    clients = [embed_client]
+    if settings.llm_backend == "bedrock":
+        from .llm.bedrock_backend import BedrockBackend, make_client
+
+        bedrock_client = make_client(settings.bedrock_read_timeout)
+        clients.append(bedrock_client)
+        llm = BedrockBackend(
+            region=settings.bedrock_region,
+            endpoint_url=settings.bedrock_endpoint_url,
+            client=bedrock_client,
+            access_key_id=settings.bedrock_access_key_id,
+            secret_access_key=settings.bedrock_secret_access_key,
+            session_token=settings.bedrock_session_token,
+            bearer_token=settings.bedrock_bearer_token,
+        )
+    else:
+        llm = AnthropicBackend(settings.anthropic_key_file, settings.max_concurrency)
     return create_app(
         settings,
         store=VectorStore(settings.database_url, settings.embed_dimension, settings.embed_model),
@@ -115,8 +136,9 @@ def app_from_env() -> FastAPI:
             settings.embed_model,
             settings.embed_dimension,
             settings.embed_primary_timeout,
-            httpx.AsyncClient(),
+            embed_client,
         ),
-        llm=AnthropicBackend(settings.anthropic_key_file, settings.max_concurrency),
+        llm=llm,
         run_startup_checks=True,
+        http_clients=tuple(clients),
     )

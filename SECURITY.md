@@ -2,10 +2,11 @@
 
 ## Supported versions
 
-There are no tagged releases yet. Only the latest commit on the default branch is supported.
+Security fixes go into the latest release and the default branch.
 
 | Version                  | Supported |
 |--------------------------|-----------|
+| 0.1.x (latest release)   | ✅         |
 | default branch, latest   | ✅         |
 | anything older           | ❌         |
 
@@ -32,6 +33,9 @@ data flow and the safeguards; the points below are by design, not defects.
   The signature check stops web pages and programs that do not have the secret, not ones that do.
 - **Your code is sent to Anthropic.** Summarising is the point. The prompts CodeKB builds contain
   source code and file paths; Anthropic's terms for your account apply.
+- **With the `bedrock` backend your code is sent to Amazon Bedrock without redaction.** The bridge
+  forwards the body unchanged and relies on CodeKB's Bedrock guardrail, which the example
+  `codekb.env` turns off. This backend has not been tested against real AWS.
 - **Redaction covers known formats only.** The bridge replaces the token formats listed in
   `bridge/redaction.py` and private key blocks before a prompt leaves the machine. A secret in a
   format it does not list, a password in a plain variable, or personal data is not caught.
@@ -60,7 +64,8 @@ in Ollama, SeaweedFS, pgvector or the Anthropic SDK belong to those projects. If
   `Host` checks on the signed operations.
 - **Getting past a limit**: a model outside `BRIDGE_MODEL_MAP`, `max_tokens` above the cap, or
   more tokens than the daily or total limit allows (for example a race in the reservation).
-- **Key leakage**: the Claude API key or the bridge secret appearing in logs, error messages,
+- **Key leakage**: the Claude API key, the AWS credential of the `bedrock` backend or the bridge
+  secret appearing in logs, error messages,
   responses, `docker inspect` output or the repository.
 - **Request content in logs**: prompt or response text written to the bridge's logs.
 - **Redaction failures** for a format the bridge lists: a listed token format or a private key

@@ -11,13 +11,13 @@ import json
 import logging
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from .auth import verify_request
 from .embedding import EmbeddingError
 from .errors import AwsError
 from .limits import check_max_tokens, estimate_tokens, resolve_model, utc_day
-from .llm.base import LLMError
+from .llm.base import ForwardError, LLMError
 from .redaction import redact_messages
 
 logger = logging.getLogger("bridge.invoke")
@@ -36,9 +36,50 @@ def _reject_constant(name: str):
     raise ValueError(f"{name} is not valid JSON")
 
 
-def _parse(raw: bytes) -> dict:
+class _DuplicateKey(ValueError):
+    pass
+
+
+def _no_duplicate_keys(pairs):
+    seen = set()
+    for k, _ in pairs:
+        if k in seen:
+            raise _DuplicateKey(k)
+        seen.add(k)
+    return dict(pairs)
+
+
+# Upstream statuses where AWS refused the request before any model work: nothing billed.
+FORWARD_RELEASE_STATUSES = frozenset({400, 401, 403, 404, 413, 422, 429})
+
+
+def _forward_usage(result) -> int | None:
+    """Tokens to settle a 2xx forward with: body usage, then Bedrock's token-count headers."""
     try:
-        body = json.loads(raw, parse_constant=_reject_constant)
+        body = json.loads(result.body)
+    except ValueError:
+        body = None
+    if isinstance(body, dict) and isinstance(body.get("usage"), dict):
+        try:
+            return _usage_tokens(body)
+        except (TypeError, ValueError):
+            pass
+    counts = [result.headers.get(f"x-amzn-bedrock-{k}-token-count", "") for k in ("input", "output")]
+    if all(c.isdigit() for c in counts):
+        return int(counts[0]) + int(counts[1])
+    return None
+
+
+def _parse(raw: bytes, *, strict_keys: bool = False) -> dict:
+    try:
+        body = json.loads(
+            raw,
+            parse_constant=_reject_constant,
+            object_pairs_hook=_no_duplicate_keys if strict_keys else None,
+        )
+    except _DuplicateKey as e:
+        # The key is named so a duplicated max_tokens reads as a settings error to CodeKB.
+        raise AwsError("ValidationException", f"Request body repeats the key {e.args[0]!r}", 400) from None
     except ValueError:
         raise AwsError("ValidationException", "Request body is not valid JSON", 400) from None
     if not isinstance(body, dict):
@@ -79,9 +120,14 @@ def register_bedrock_routes(app: FastAPI) -> None:
         raw = await request.body()
         await verify_request(request, raw, settings, "bedrock", state.now())
         kind, target = resolve_model(model_id, settings)
-        body = _parse(raw)
+        # Forwarded bodies go out as sent, so what the limits check must be what the upstream
+        # reads: a key given twice could pass one value here and another there.
+        passthrough = kind == "claude" and getattr(state.llm, "passthrough", False)
+        body = _parse(raw, strict_keys=passthrough)
         if kind == "embed":
             return await _embed(state, model_id, body)
+        if passthrough:
+            return await _forward(state, model_id, target, body, raw, request.headers)
         return await _claude(state, model_id, target, body, len(raw))
 
     async def _embed(state, model_id: str, body: dict) -> JSONResponse:
@@ -111,6 +157,91 @@ def register_bedrock_routes(app: FastAPI) -> None:
             "embed model=%s chars=%d backend=%s -> 200", model_id, len(text), state.embedder.last_backend
         )
         return JSONResponse({"embedding": vector, "inputTextTokenCount": 0})
+
+    async def _forward(state, model_id: str, target: str, body: dict, raw: bytes, headers) -> Response:
+        """bedrock backend: the same four limits, then the raw request re-signed and forwarded."""
+        settings = state.settings
+        check_max_tokens(body, settings)
+        estimate = estimate_tokens(len(raw), body["max_tokens"])
+        ledger = state.ledger
+        if not headers.get("x-amzn-bedrock-guardrailidentifier"):
+            state.counters["bedrock.invoke.forward_no_guardrail"] += 1
+        async with state.invoke_slots:
+            day = utc_day(state.now())
+            reservation = await reserve_or_undo(
+                ledger, day, estimate, settings.daily_token_limit, settings.total_token_limit
+            )
+            if reservation is None:
+                state.counters["bedrock.invoke.budget_refused"] += 1
+                logger.warning("invoke model=%s refused: token limit (estimate=%d)", model_id, estimate)
+                raise AwsError("ThrottlingException", "Bridge token limit reached", 429)
+            done = False  # settled or released
+            sent = False
+            try:
+                sent = True
+                result = await state.llm.forward(target, raw, headers)
+            except ForwardError as e:
+                if not e.sent:
+                    await asyncio.to_thread(ledger.release, reservation)
+                    done = True
+                code, status = LLM_ERRORS[e.kind]
+                state.counters[f"bedrock.invoke.forward_error.{e.kind}"] += 1
+                logger.warning("forward model=%s target=%s -> %s %d", model_id, target, code, status)
+                raise AwsError(code, e.message, status) from None
+            else:
+                if 200 <= result.status < 300:
+                    tokens = _forward_usage(result)
+                    if tokens is None:
+                        state.counters["bedrock.invoke.forward_no_usage"] += 1
+                        logger.warning(
+                            "forward model=%s: no token usage in response, reservation kept (estimate=%d)",
+                            model_id,
+                            estimate,
+                        )
+                    else:
+                        await asyncio.to_thread(ledger.settle, reservation, tokens)
+                        done = True
+                elif result.status in FORWARD_RELEASE_STATUSES:
+                    await asyncio.to_thread(ledger.release, reservation)
+                    done = True
+            finally:
+                if not done and not sent:
+                    await asyncio.to_thread(ledger.release, reservation)
+                elif not done:
+                    logger.warning("forward model=%s reservation kept (estimate=%d)", model_id, estimate)
+        if not 200 <= result.status < 300:
+            state.counters[f"bedrock.invoke.forward_error.{result.status}"] += 1
+            error_type = result.headers.get("x-amzn-errortype") or (
+                "InternalServerException"
+                if result.status >= 500
+                else "ThrottlingException"
+                if result.status == 429
+                else "ValidationException"
+            )
+            if 300 <= result.status < 400:
+                # Redirects are not followed (the signature must not travel); report as unavailable.
+                logger.warning("forward model=%s target=%s -> redirect %d", model_id, target, result.status)
+                raise AwsError("ServiceUnavailableException", "Amazon Bedrock answered with a redirect", 503)
+            logger.warning("forward model=%s target=%s -> %s %d", model_id, target, error_type, result.status)
+            return Response(
+                content=result.body,
+                status_code=result.status,
+                media_type=result.headers.get("content-type", "application/json"),
+                headers={"x-amzn-ErrorType": error_type},
+            )
+        state.counters["bedrock.invoke.forward"] += 1
+        logger.info("forward model=%s target=%s bytes=%d -> %d", model_id, target, len(raw), result.status)
+        extra = {
+            k: v
+            for k, v in result.headers.items()
+            if k.startswith("x-amzn-bedrock-") and "token-count" not in k
+        }
+        return Response(
+            content=result.body,
+            status_code=result.status,
+            media_type=result.headers.get("content-type", "application/json"),
+            headers=extra,
+        )
 
     async def _claude(state, model_id: str, target: str, body: dict, body_bytes: int) -> JSONResponse:
         settings = state.settings

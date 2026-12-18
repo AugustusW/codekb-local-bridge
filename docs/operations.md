@@ -73,6 +73,23 @@ A signed request to `/_bridge/stats`. It returns:
 - `unknown_ops`: calls the bridge does not serve, since the bridge started. Anything here means
   CodeKB used an API this release does not cover.
 
+### Bedrock backend counters
+
+With `BRIDGE_LLM_BACKEND=bedrock` (not tested against real AWS):
+
+| Counter | Means | Look at |
+|---|---|---|
+| `bedrock.invoke.forward` | Successful forwards | |
+| `bedrock.invoke.forward_error.<status>` | Bedrock answered with this HTTP status | 403: the credential or its IAM policy; 400 naming the model: use an inference profile ID in `BRIDGE_MODEL_MAP`; 429: Bedrock quota |
+| `bedrock.invoke.forward_error.server` / `.timeout` | No answer: could not connect, connection broken, or `BRIDGE_BEDROCK_READ_TIMEOUT` passed | Endpoint, region, network |
+| `bedrock.invoke.forward_no_usage` | A 2xx answer without token usage; its whole reservation was kept | If it keeps rising, the ledger runs high and limits are reached early |
+| `bedrock.invoke.forward_no_guardrail` | Requests forwarded without a guardrail header | Turn on CodeKB's Bedrock guardrail |
+| `bedrock.invoke.budget_refused` | Refused by the bridge's token limits | Limits |
+
+To go back to the Claude API: run `docker compose up -d --force-recreate bridge` without
+`-f compose.bedrock.yaml` (a plain restart keeps the old secret mounts). The usage ledger is the
+same for both.
+
 ## Backup and restore (manual)
 
 Vectors are derived data: losing them costs a re-analysis, and paying the model again. Back up

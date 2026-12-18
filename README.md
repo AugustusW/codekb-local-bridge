@@ -33,8 +33,23 @@ What does **not** work:
   (`api/app.py`). Private repositories by Git URL do not work either. Use
   `scripts/analyze_zip.sh` for both.
 - CodeKB user login (it supports only Amazon Cognito; it is switched off, see [Security](#security)).
-- Model backends other than the Claude API. `batch` and `bedrock` are reserved names, not
-  implemented.
+- The `batch` model backend (Claude Message Batches): reserved name, not implemented.
+
+Model backends:
+
+| Backend | Where Claude requests go | Status |
+|---|---|---|
+| `anthropic` (default) | The Claude API, after secret redaction | Tested end to end with CodeKB v1.2.1 |
+| `bedrock` | Amazon Bedrock, re-signed with your AWS credentials, body unchanged | **Not tested against real AWS.** Tested only against a local fake Bedrock, with signatures compared to the boto3 client's. See [Bedrock backend](docs/configuration.md#bedrock-backend) |
+| `batch` | | Not implemented |
+
+To use the `bedrock` backend, put the AWS credential in a 0600 file, set the region, access key
+ID (for an IAM key pair) and a model map of Bedrock inference profile IDs in `.env.bridge`, and
+start the stack with the override:
+
+```sh
+docker compose -f compose.yaml -f compose.bedrock.yaml up -d
+```
 
 ## Requirements
 
@@ -149,7 +164,8 @@ What is protected, what each safeguard stops, what remains, and where your code 
 [docs/security.md](docs/security.md). In short:
 
 - Source code goes to the Claude API after redaction of known secret formats (33 token patterns plus private key blocks). **Personal data
-  is not filtered.**
+  is not filtered.** With the `bedrock` backend it goes to Amazon Bedrock **unchanged**: the
+  bridge does not redact; turn on CodeKB's Bedrock guardrail instead.
 - CodeKB runs **without login**: publish its port on 127.0.0.1, on a machine only you use.
 - The bridge and storage listen on 127.0.0.1 only, and the bridge verifies AWS SigV4
   signatures, so other local programs and web pages cannot spend your credit through it

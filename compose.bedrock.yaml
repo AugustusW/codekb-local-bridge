@@ -1,0 +1,30 @@
+# Override for the bedrock backend (not tested against real AWS):
+#   docker compose -f compose.yaml -f compose.bedrock.yaml up -d
+# The bridge gets the Bedrock credential instead of the Claude API key. The other settings
+# (region, access key ID, model map) go in .env.bridge; see docs/configuration.md.
+# Set these in the .env next to compose.yaml:
+#   BRIDGE_BEDROCK_SECRET_PATH  the credential file on the host (mode 600): the IAM secret access
+#                               key, or a Bedrock API key
+#   BRIDGE_BEDROCK_CREDENTIAL   BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE (default, IAM key pair; also
+#                               set BRIDGE_BEDROCK_ACCESS_KEY_ID in .env.bridge) or
+#                               BRIDGE_BEDROCK_BEARER_TOKEN_FILE (Bedrock API key)
+
+# BRIDGE_ANTHROPIC_KEY_FILE from compose.yaml stays set but points at nothing; the bedrock
+# backend never reads it.
+
+services:
+  bridge:
+    environment:
+      - BRIDGE_LLM_BACKEND=bedrock
+      - ${BRIDGE_BEDROCK_CREDENTIAL:-BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE}=/run/secrets/bedrock_credential
+    # Replaces the bridge's secret list from compose.yaml: keep it equal to that list minus
+    # anthropic_api_key plus bedrock_credential (tests/unit/test_compose.py checks this).
+    secrets: !override
+      - bridge_secret_access_key
+      - bedrock_credential
+      - pgpass
+
+secrets:
+  anthropic_api_key: !reset null
+  bedrock_credential:
+    file: ${BRIDGE_BEDROCK_SECRET_PATH:-~/.config/codekb-bridge/bedrock_credential}

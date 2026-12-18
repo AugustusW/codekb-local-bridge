@@ -6,8 +6,10 @@
 #   bash scripts/init_storage.sh [bucket-name]     # default: codekb-files
 #
 # Secrets go to BRIDGE_SECRETS_DIR (default ~/.config/codekb-bridge), mode 0600, never into
-# this repository. The Anthropic API key is not created here: put it at
-# BRIDGE_ANTHROPIC_KEY_PATH (default $BRIDGE_SECRETS_DIR/anthropic_api_key) yourself.
+# this repository. The model credential is not created here: put the Anthropic API key at
+# BRIDGE_ANTHROPIC_KEY_PATH (default $BRIDGE_SECRETS_DIR/anthropic_api_key) yourself, or, for
+# the bedrock backend (BRIDGE_LLM_BACKEND=bedrock in the environment or .env.bridge), the AWS
+# credential at BRIDGE_BEDROCK_SECRET_PATH (default $BRIDGE_SECRETS_DIR/bedrock_credential).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -47,8 +49,16 @@ print(json.dumps({"identities": [{
 PY
 chmod 600 "$SECRETS_DIR"/*
 
-KEY_PATH="${BRIDGE_ANTHROPIC_KEY_PATH:-$SECRETS_DIR/anthropic_api_key}"
-[ -s "${KEY_PATH/#\~/$HOME}" ] || echo "note: no Anthropic API key at $KEY_PATH yet; the bridge will refuse to start without it"
+# compose.bedrock.yaml selects the backend, not .env.bridge, so a set BRIDGE_BEDROCK_SECRET_PATH
+# or an existing default credential file also means bedrock.
+BACKEND="${BRIDGE_LLM_BACKEND:-$(sed -n 's/^BRIDGE_LLM_BACKEND=//p' .env.bridge | tail -1)}"
+if [ "$BACKEND" = "bedrock" ] || [ -n "${BRIDGE_BEDROCK_SECRET_PATH:-}" ] || [ -s "$SECRETS_DIR/bedrock_credential" ]; then
+  KEY_PATH="${BRIDGE_BEDROCK_SECRET_PATH:-$SECRETS_DIR/bedrock_credential}"
+  [ -s "${KEY_PATH/#\~/$HOME}" ] || echo "note: no Bedrock credential at $KEY_PATH yet (mode 600); the bridge will refuse to start without it"
+else
+  KEY_PATH="${BRIDGE_ANTHROPIC_KEY_PATH:-$SECRETS_DIR/anthropic_api_key}"
+  [ -s "${KEY_PATH/#\~/$HOME}" ] || echo "note: no Anthropic API key at $KEY_PATH yet; the bridge will refuse to start without it"
+fi
 
 docker compose up -d storage >/dev/null
 for _ in $(seq 60); do

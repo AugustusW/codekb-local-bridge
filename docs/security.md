@@ -26,6 +26,13 @@ CodeKB container
 CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
 ```
 
+- **With the `bedrock` backend** (not tested against real AWS) model calls go to Amazon Bedrock
+  instead, re-signed with your AWS credentials and **not redacted**: the body leaves exactly as
+  CodeKB built it. Use CodeKB's Bedrock guardrail (`CODEKB_BEDROCK_GUARDRAIL_ENABLED=true` with
+  its ID and version) for secret and personal-data filtering. The example `codekb.env` turns the
+  guardrail off; with the `bedrock` backend and that setting there is **no filtering at all**.
+  `bedrock.invoke.forward_no_guardrail` in `/_bridge/stats` counts requests sent without a
+  guardrail.
 - **Sent to Anthropic:** the prompts CodeKB builds, which contain source code, file paths and
   CodeKB's own instructions, after redaction. Anthropic's data retention terms for your account
   apply.
@@ -47,6 +54,7 @@ CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
 | Daily and total token limits, with reservation before sending | Runaway spending past the limits | Spending up to the limits |
 | Secret redaction: 33 token patterns (28 copied or adapted from detect-secrets 1.5.0, 5 of the bridge's own for newer formats) plus private key blocks | Common credentials in your code reaching the model | Secrets in formats it does not know; personal data |
 | Claude API key read from a 0600 file mounted as a compose secret; `ANTHROPIC_API_KEY` refused | The key showing in `docker inspect`, process listings or the repository | Anyone with read access to the file |
+| `bedrock` backend: AWS credential read from a 0600 file; `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and `AWS_BEARER_TOKEN_BEDROCK` refused; https only (plain http only to 127.0.0.1, localhost or ::1); no redirects, no proxy settings from the environment | The credential showing in `docker inspect`, travelling in clear text, or following a redirect to another host | Anyone with read access to the file; what the credential is allowed to do in AWS |
 
 ## Risks that remain
 
@@ -62,6 +70,10 @@ CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
   bridge's limits are the only cap on what CodeKB can spend. A dedicated key still helps: its
   usage is separate and it can be revoked alone.
 - **Embedding traffic to another machine is plain HTTP.**
+- **AWS permissions for the `bedrock` backend are yours to limit.** Give the credential only
+  `bedrock:InvokeModel`, on the inference profiles in `BRIDGE_MODEL_MAP` and the foundation
+  models behind them (a cross-region profile needs both, in every region it routes to). This
+  advice is not tested against real AWS.
 - **Secrets on Linux hosts are untested.** Compose file secrets keep the host file's owner and
   mode; on macOS Docker Desktop the containers can read the 0600 files, on a Linux host they may
   not. This release was tested on macOS only.

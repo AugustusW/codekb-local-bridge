@@ -32,8 +32,8 @@ Required settings have no default; the bridge refuses to start without them.
 | `BRIDGE_EMBED_MODEL` | Ollama model name. | `bge-m3` | |
 | `BRIDGE_EMBED_DIMENSION` | Vector size. Must equal the model's output and CodeKB's index dimension (1024 in CodeKB v1.2.1). | `1024` | |
 | `BRIDGE_EMBED_MODEL_IDS` | Bedrock model IDs that are treated as embedding requests. | `amazon.titan-embed-text-v2:0` | |
-| `BRIDGE_LLM_BACKEND` | Model backend. Only `anthropic` is implemented in this release (`batch` and `bedrock` are reserved and refused). | `anthropic` | |
-| `BRIDGE_ANTHROPIC_KEY_FILE` | File holding the Claude API key. Set by `compose.yaml` to the mounted secret. | required (set by compose) | `/run/secrets/anthropic_api_key` |
+| `BRIDGE_LLM_BACKEND` | Model backend: `anthropic` (the Claude API) or `bedrock` (forwards to Amazon Bedrock; see [Bedrock backend](#bedrock-backend)). `batch` is reserved and refused. | `anthropic` | |
+| `BRIDGE_ANTHROPIC_KEY_FILE` | File holding the Claude API key. Required only with the `anthropic` backend. Set by `compose.yaml` to the mounted secret. | required for `anthropic` (set by compose) | `/run/secrets/anthropic_api_key` |
 | `ANTHROPIC_API_KEY` | **Must not be set.** The bridge refuses to start if it is, so the key never shows in `docker inspect` or process listings. | | |
 | `BRIDGE_MODEL_MAP` | JSON object: CodeKB model ID → Anthropic model. Every model ID CodeKB sends must be listed; others get 400. | required | `{"us.anthropic.claude-opus-4-6-v1":"claude-haiku-5-5"}` |
 | `BRIDGE_STRIP_FIELDS` | Comma-separated request fields removed before forwarding. Empty for CodeKB v1.2.1 (every field it sends is accepted by the Claude API). | empty | |
@@ -42,6 +42,67 @@ Required settings have no default; the bridge refuses to start without them.
 | `BRIDGE_TOTAL_TOKEN_LIMIT` | Tokens over the ledger's lifetime. `0` = no total limit. | `0` | `10000000` |
 | `BRIDGE_MAX_CONCURRENCY` | Model requests in flight at once. Requests beyond it wait. | `8` | `2` |
 | `BRIDGE_REDACTION` | Secret redaction before prompts leave the machine. `off` disables it. | `on` | |
+
+## Bedrock backend
+
+**Not tested against real AWS.** The tests run against a local fake Bedrock and compare the
+bridge's signatures with those of the boto3 `bedrock-runtime` client. With
+`BRIDGE_LLM_BACKEND=bedrock` the bridge re-signs each Claude request with the credentials below
+and forwards it to Amazon Bedrock unchanged.
+
+| Variable | What it does | Default | Example |
+|---|---|---|---|
+| `BRIDGE_BEDROCK_REGION` | AWS region the requests are signed for. | required | `us-west-2` |
+| `BRIDGE_BEDROCK_ENDPOINT_URL` | Bedrock runtime endpoint. Set it for a VPC endpoint, or for the China, GovCloud or FIPS endpoints. Must be https, unless the host is `127.0.0.1`, `localhost` or `::1`. No credentials, query or fragment. | `https://bedrock-runtime.<region>.amazonaws.com` | |
+| `BRIDGE_BEDROCK_ACCESS_KEY_ID` | IAM access key ID. Use with `BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE`. | either this pair or a bearer token | |
+| `BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE` | File holding the IAM secret access key. | | `/run/secrets/bedrock_secret_access_key` |
+| `BRIDGE_BEDROCK_SESSION_TOKEN_FILE` | File holding a session token, for temporary credentials. | unset | |
+| `BRIDGE_BEDROCK_BEARER_TOKEN_FILE` | File holding an Amazon Bedrock API key, sent as `Authorization: Bearer`. Use instead of the IAM pair. | either this or the IAM pair | `/run/secrets/bedrock_bearer_token` |
+| `BRIDGE_BEDROCK_READ_TIMEOUT` | Seconds to wait for one Bedrock response. Keep it at or above `CODEKB_BEDROCK_READ_TIMEOUT`. | `1800` | |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK` | **Must not be set** with the `bedrock` backend. The bridge refuses to start if any is set, so credentials never show in `docker inspect`. They are ignored with the `anthropic` backend. | | |
+
+With this backend, the right-hand side of `BRIDGE_MODEL_MAP` is a Bedrock inference profile ID or
+its ARN, for example `{"us.anthropic.claude-opus-4-6-v1": "global.anthropic.claude-haiku-5-5"}`.
+In most regions a base model ID without a prefix returns 400.
+
+What the bridge does with each Claude request on this backend:
+
+- The same checks as the `anthropic` backend: signature, model allowlist, `max_tokens` cap,
+  token limits. A request that repeats a JSON key is refused (400), so the `max_tokens` that was
+  checked is the one Bedrock reads.
+- The body is forwarded **byte for byte**, including `anthropic_version`. `BRIDGE_REDACTION` and
+  `BRIDGE_STRIP_FIELDS` do not apply; the bridge logs this once at startup.
+- Copied request headers: `Content-Type`, `Accept` and the `X-Amzn-Bedrock-*` headers of
+  `InvokeModel` (guardrail ID and version, trace, latency, service tier, request metadata).
+  CodeKB's own signature headers are replaced by the bridge's.
+- Bedrock's answer goes back to CodeKB with its status and body unchanged, including errors.
+  Only `Content-Type`, `x-amzn-ErrorType` and the latency and service-tier headers are returned.
+  When Bedrock sends an error without `x-amzn-ErrorType`, the bridge adds one
+  (`InternalServerException` for 5xx, `ThrottlingException` for 429, `ValidationException` for
+  other 4xx). Redirects are not followed (503). A request the bridge cannot forward, such as a
+  header value that is not ASCII, gets 400 and is not sent. The bridge does not retry; CodeKB does.
+- Token limits: a 2xx answer is settled with its `usage` (or Bedrock's token-count response
+  headers, if present). Without either, the whole reservation is kept and
+  `bedrock.invoke.forward_no_usage` counts it. Answers 400, 401, 403, 404, 413, 422 and 429, and
+  connection failures before the request was sent, release the reservation; other errors,
+  timeouts and callers that disconnect keep it.
+- The bridge uses no proxy or CA settings from the environment (`HTTPS_PROXY` is ignored). To reach
+  Bedrock through private networking, set `BRIDGE_BEDROCK_ENDPOINT_URL` to a VPC endpoint.
+
+With compose, use the `compose.bedrock.yaml` override. It mounts one credential file instead of
+the Claude API key:
+
+| Variable (`.env` next to `compose.yaml`) | What it does | Default |
+|---|---|---|
+| `BRIDGE_BEDROCK_SECRET_PATH` | The credential file on the host, mode 0600: the IAM secret access key or a Bedrock API key. | `~/.config/codekb-bridge/bedrock_credential` |
+| `BRIDGE_BEDROCK_CREDENTIAL` | Which setting the file is mounted as: `BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE` (IAM key pair; also set `BRIDGE_BEDROCK_ACCESS_KEY_ID` in `.env.bridge`) or `BRIDGE_BEDROCK_BEARER_TOKEN_FILE`. | `BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE` |
+
+A session token file (`BRIDGE_BEDROCK_SESSION_TOKEN_FILE`) is not wired in the override; add a
+secret for it yourself if you use temporary credentials. The override uses Compose's `!reset` and
+`!override` tags, which need Docker Compose 2.24.4 or later (tested with 5.3.1).
+Switching between `compose.yaml` alone and the override changes the bridge's secret mounts: run
+`up -d --force-recreate bridge`, since Compose does not recreate a container for a changed secret
+source alone.
 
 ## Compose settings (`.env` next to `compose.yaml`)
 

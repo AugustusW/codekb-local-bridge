@@ -53,6 +53,11 @@ async def startup_checks(settings, store, ledger, embedder, llm) -> None:
     report = await step("embedding", embedder.check)
     await step("embedding", lambda: check_embedding_report(report, settings.embed_model))
     await step("model backend credentials", llm.check)
+    if settings.llm_backend == "bedrock":
+        logger.warning(
+            "bedrock backend sends request bodies unchanged: bridge redaction and BRIDGE_STRIP_FIELDS "
+            "do not apply; enable CodeKB's Bedrock guardrail"
+        )
     logger.info("startup checks passed (llm backend: %s)", settings.llm_backend)
 
 
