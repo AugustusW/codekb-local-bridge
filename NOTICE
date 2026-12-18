@@ -1,0 +1,11 @@
+codekb-local-bridge
+Copyright 2026 AugustusW
+
+This project is not affiliated with or endorsed by Amazon Web Services.
+It works alongside awslabs/codekb, which is licensed separately.
+
+bridge/redaction.py contains regular expressions copied from, or adapted from,
+detect-secrets 1.5.0 (https://github.com/Yelp/detect-secrets),
+by Yelp, Inc., licensed under the Apache License, Version 2.0.
+Each rule records whether it is a verbatim copy or an adaptation, and of which
+upstream plugin pattern.

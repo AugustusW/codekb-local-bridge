@@ -1,0 +1,103 @@
+# codekb-local-bridge: the bridge, its pgvector database and an S3-compatible store.
+# Every published port is bound to 127.0.0.1. Secrets are files outside this repository
+# (BRIDGE_SECRETS_DIR, default ~/.config/codekb-bridge); create them with scripts/init_storage.sh.
+# Nothing restarts on its own (restart: "no"): stop everything with `docker compose stop`.
+
+name: codekb-bridge
+
+services:
+  bridge:
+    build: .
+    image: codekb-local-bridge:dev
+    restart: "no"
+    env_file:
+      - path: .env.bridge
+        required: true
+    environment:
+      BRIDGE_SECRET_ACCESS_KEY_FILE: /run/secrets/bridge_secret_access_key
+      BRIDGE_ANTHROPIC_KEY_FILE: /run/secrets/anthropic_api_key
+      BRIDGE_DATABASE_URL: postgresql://bridge@pgvector:5432/bridge
+      PGPASSFILE: /run/secrets/pgpass
+      BRIDGE_USAGE_DB: /state/usage.sqlite3
+    secrets:
+      - bridge_secret_access_key
+      - anthropic_api_key
+      - pgpass
+    ports:
+      - "127.0.0.1:${BRIDGE_PORT:-8787}:8787"
+    volumes:
+      - bridge_state:/state
+    networks:
+      - front
+      - backend
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      pgvector:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=10).status == 200 else 1)"]
+      interval: 30s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
+
+  pgvector:
+    image: pgvector/pgvector:0.8.2-pg17
+    restart: "no"
+    environment:
+      POSTGRES_USER: bridge
+      POSTGRES_DB: bridge
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    secrets:
+      - pg_password
+    volumes:
+      - pgvector_data:/var/lib/postgresql/data
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bridge -d bridge"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # S3-compatible store for CodeKB's files. SeaweedFS because CodeKB relies on
+  # conditional writes (If-Match -> 412), which Garage v2.4.1 ignores (internal S0 record).
+  # CodeKB forces virtual-hosted addressing ({bucket}.{host}); -s3.domainName lists the host
+  # names CodeKB may use (host.docker.internal from a separate container, storage on this network).
+  storage:
+    image: chrislusf/seaweedfs:4.58
+    restart: "no"
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/run/secrets/seaweedfs_s3_config", "-s3.domainName=host.docker.internal,storage"]
+    secrets:
+      - seaweedfs_s3_config
+    ports:
+      - "127.0.0.1:${STORAGE_PORT:-8333}:8333"
+    volumes:
+      - storage_data:/data
+    networks:
+      front:
+        aliases:
+          - codekb-files.storage
+
+networks:
+  front: {}
+  backend:
+    internal: true
+
+volumes:
+  bridge_state: {}
+  pgvector_data: {}
+  storage_data: {}
+
+secrets:
+  bridge_secret_access_key:
+    file: ${BRIDGE_SECRETS_DIR:-~/.config/codekb-bridge}/bridge_secret_access_key
+  anthropic_api_key:
+    file: ${BRIDGE_ANTHROPIC_KEY_PATH:-~/.config/codekb-bridge/anthropic_api_key}
+  pg_password:
+    file: ${BRIDGE_SECRETS_DIR:-~/.config/codekb-bridge}/pg_password
+  pgpass:
+    file: ${BRIDGE_SECRETS_DIR:-~/.config/codekb-bridge}/pgpass
+  seaweedfs_s3_config:
+    file: ${BRIDGE_SECRETS_DIR:-~/.config/codekb-bridge}/seaweedfs_s3.json

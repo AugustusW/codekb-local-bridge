@@ -1,0 +1,10 @@
+# Runtime dependencies, pinned. Versions checked 2026-12-18 (internal/verification/2026-12-s0.md).
+anthropic==2.22.0
+fastapi==0.168.3
+uvicorn==0.58.0
+httpx==0.29.0
+psycopg[binary]==3.3.10
+psycopg-pool==3.3.4
+pgvector==0.5.1
+# Same versions as CodeKB v1.2.1's uv.lock (compat/codekb.json), used to verify SigV4.
+botocore==1.43.106

@@ -1,0 +1,9 @@
+{
+  "repo": {"git_url": "https://github.com/pallets/markupsafe.git", "branch": "3.0.2"},
+  "queries": [
+    {"q": "remove HTML tags from markup and collapse the whitespace that remains", "expect": "striptags"},
+    {"q": "turn HTML entities such as &amp; back into the characters they stand for", "expect": "unescape"},
+    {"q": "escape a value but return an empty string when the value is None", "expect": "escape_silent"}
+  ],
+  "unrelated": {"q": "train a convolutional neural network on a GPU cluster"}
+}

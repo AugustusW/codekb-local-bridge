@@ -1,0 +1,71 @@
+# Security
+
+This page covers what the bridge protects, what each safeguard stops, the risks that remain,
+and where your data goes. It describes this release (Claude API backend only) as configured by
+`compose.yaml` and the example env files.
+
+## What is being protected
+
+- **Your Claude API key, and the money behind it.** Anyone who can make the bridge call Claude
+  spends your credit.
+- **Your source code.** CodeKB sends code to the model for summarising.
+- **The vectors and files CodeKB stores** (derived from your code).
+
+## Data flow
+
+```
+your machine                                                   leaves the machine
+───────────────────────────────────────────────────────────    ──────────────────────
+CodeKB container
+  ├─ model calls ────→ bridge ─ redact known secret formats ─→ Anthropic Claude API
+  ├─ embeddings ─────→ bridge ──────────────────────────────→ Ollama (the URL you set:
+  │                                                             this machine or your LAN)
+  ├─ vectors ────────→ bridge ──→ pgvector container
+  └─ files ──────────→ SeaweedFS container (not through the bridge)
+
+CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
+```
+
+- **Sent to Anthropic:** the prompts CodeKB builds, which contain source code, file paths and
+  CodeKB's own instructions, after redaction. Anthropic's data retention terms for your account
+  apply.
+- **Sent to your Ollama endpoints:** the text to embed (summaries and search queries). If an
+  endpoint is another machine, that text crosses your network unencrypted (plain HTTP).
+- **Stays in Docker volumes on this machine:** vectors and their metadata (`pgvector_data`),
+  CodeKB's files (`storage_data`), the usage ledger (`bridge_state`).
+- **Not sent anywhere by the bridge:** request bodies are not logged. Logs hold the operation,
+  status, duration, token counts and the access key ID.
+
+## Safeguards and what each one stops
+
+| Safeguard | Stops | Does not stop |
+|---|---|---|
+| Ports bound to `127.0.0.1` only (bridge 8787, storage 8333); pgvector publishes no port and sits on an internal network | Other machines on your network reaching the bridge, storage or database | Anything running on this machine |
+| SigV4 signature check with a key pair shared only by the bridge and CodeKB | Web pages in your browser and local programs without the key from spending your Claude credit through the bridge (binding to localhost alone does not stop a browser) | A program that can read the secret file or `codekb.env` |
+| `Host` header allowlist, no CORS headers, JSON-only `Content-Type` | DNS-rebinding and browser cross-origin tricks | Same as above |
+| Model allowlist (`BRIDGE_MODEL_MAP`) and `max_tokens` cap | Calls to models you did not choose; unbounded single requests | Many requests within the limits |
+| Daily and total token limits, with reservation before sending | Runaway spending past the limits | Spending up to the limits |
+| Secret redaction: 33 token patterns (28 copied or adapted from detect-secrets 1.5.0, 5 of the bridge's own for newer formats) plus private key blocks | Common credentials in your code reaching the model | Secrets in formats it does not know; personal data |
+| Claude API key read from a 0600 file mounted as a compose secret; `ANTHROPIC_API_KEY` refused | The key showing in `docker inspect`, process listings or the repository | Anyone with read access to the file |
+
+## Risks that remain
+
+- **CodeKB has no login here.** Its login supports only Amazon Cognito, so it is turned off:
+  anyone who can reach CodeKB's port can use it as any user. Publish CodeKB's port on
+  `127.0.0.1` only, on a machine only you use.
+- **Redaction knows only the formats it was given.** A custom token format, a password in a
+  plain variable, or a secret split across lines may reach the model.
+- **Personal data is not filtered.** CodeKB's Bedrock Guardrails filtering does not exist outside
+  AWS, and the bridge does not replace it. Do not analyse repositories that contain personal data.
+- **The limits are the only spending brake.** On a personal Anthropic Console account all API
+  keys share one credit balance and Console spending caps cannot be set per key, so the
+  bridge's limits are the only cap on what CodeKB can spend. A dedicated key still helps: its
+  usage is separate and it can be revoked alone.
+- **Embedding traffic to another machine is plain HTTP.**
+- **Secrets on Linux hosts are untested.** Compose file secrets keep the host file's owner and
+  mode; on macOS Docker Desktop the containers can read the 0600 files, on a Linux host they may
+  not. This release was tested on macOS only.
+
+## Reporting a problem
+
+Report security issues privately, as described in [SECURITY.md](../SECURITY.md).

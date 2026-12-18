@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Create the secret files the compose stack mounts (only those missing), start the bundled
+# SeaweedFS and create CodeKB's file bucket. Safe to run again: existing secrets are kept and
+# an existing bucket is left alone.
+#
+#   bash scripts/init_storage.sh [bucket-name]     # default: codekb-files
+#
+# Secrets go to BRIDGE_SECRETS_DIR (default ~/.config/codekb-bridge), mode 0600, never into
+# this repository. The Anthropic API key is not created here: put it at
+# BRIDGE_ANTHROPIC_KEY_PATH (default $BRIDGE_SECRETS_DIR/anthropic_api_key) yourself.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+BUCKET="${1:-codekb-files}"
+SECRETS_DIR="${BRIDGE_SECRETS_DIR:-$HOME/.config/codekb-bridge}"
+[ -f .env.bridge ] || { echo "Missing .env.bridge (copy examples/bridge.env.example)" >&2; exit 1; }
+ACCESS_KEY_ID="$(sed -n 's/^BRIDGE_ACCESS_KEY_ID=//p' .env.bridge | tail -1)"
+[ -n "$ACCESS_KEY_ID" ] || { echo "BRIDGE_ACCESS_KEY_ID is not set in .env.bridge" >&2; exit 1; }
+
+umask 077
+mkdir -p "$SECRETS_DIR"
+chmod 700 "$SECRETS_DIR"
+
+new_secret() { openssl rand -base64 30 | tr -d '/+=\n' | cut -c1-40; }
+
+if [ ! -s "$SECRETS_DIR/bridge_secret_access_key" ]; then
+  new_secret > "$SECRETS_DIR/bridge_secret_access_key"
+  echo "created $SECRETS_DIR/bridge_secret_access_key"
+fi
+if [ ! -s "$SECRETS_DIR/pg_password" ]; then
+  new_secret > "$SECRETS_DIR/pg_password"
+  echo "created $SECRETS_DIR/pg_password"
+fi
+PG_PASSWORD="$(tr -d '\n' < "$SECRETS_DIR/pg_password")"
+printf 'pgvector:5432:bridge:bridge:%s\n' "$PG_PASSWORD" > "$SECRETS_DIR/pgpass"
+
+# SeaweedFS identity: the same key pair CodeKB signs with (it has only one set).
+SECRET="$(tr -d '\n' < "$SECRETS_DIR/bridge_secret_access_key")"
+python3 - "$ACCESS_KEY_ID" "$SECRET" > "$SECRETS_DIR/seaweedfs_s3.json" <<'PY'
+import json, sys
+print(json.dumps({"identities": [{
+    "name": "codekb",
+    "credentials": [{"accessKey": sys.argv[1], "secretKey": sys.argv[2]}],
+    "actions": ["Admin", "Read", "Write", "List", "Tagging"],
+}]}, indent=2))
+PY
+chmod 600 "$SECRETS_DIR"/*
+
+KEY_PATH="${BRIDGE_ANTHROPIC_KEY_PATH:-$SECRETS_DIR/anthropic_api_key}"
+[ -s "${KEY_PATH/#\~/$HOME}" ] || echo "note: no Anthropic API key at $KEY_PATH yet; the bridge will refuse to start without it"
+
+docker compose up -d storage >/dev/null
+for _ in $(seq 60); do
+  docker compose exec -T storage sh -c 'echo "s3.bucket.list" | weed shell -master=localhost:9333' >/dev/null 2>&1 && break
+  sleep 1
+done
+if docker compose exec -T storage sh -c 'echo "s3.bucket.list" | weed shell -master=localhost:9333' 2>/dev/null \
+    | grep -qE "(^|[[:space:]])$BUCKET([[:space:]]|$)"; then
+  echo "bucket $BUCKET already exists"
+else
+  docker compose exec -T storage sh -c "echo 's3.bucket.create -name $BUCKET' | weed shell -master=localhost:9333" >/dev/null
+  echo "created bucket $BUCKET"
+fi
+echo "done. CodeKB's AWS_SECRET_ACCESS_KEY is the content of $SECRETS_DIR/bridge_secret_access_key"

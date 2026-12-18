@@ -1,0 +1,122 @@
+"""FastAPI application: AWS-compatible routes, error shape, and traffic counters."""
+
+import collections
+import contextlib
+import logging
+import time
+from collections import deque
+from collections.abc import Callable
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from .bedrock_routes import register_bedrock_routes
+from .config import Settings
+from .errors import AwsError, aws_error_response
+from .health import now_iso, register_health_routes, startup_checks
+from .vectors.routes import register_vector_routes
+
+logger = logging.getLogger("bridge")
+
+ALL_METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
+
+
+def create_app(
+    settings: Settings,
+    *,
+    store=None,
+    ledger=None,
+    embedder=None,
+    llm=None,
+    now: Callable[[], float] = time.time,
+    run_startup_checks: bool = False,
+) -> FastAPI:
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI):
+        # The connection pool is bound to the event loop that opens it, so it opens here.
+        if run_startup_checks:
+            await startup_checks(settings, store, ledger, embedder, llm)
+        else:
+            if store is not None:
+                await store.open()
+            if ledger is not None:
+                ledger.open()
+        try:
+            yield
+        finally:
+            if store is not None:
+                await store.close()
+            if ledger is not None:
+                ledger.close()
+
+    app = FastAPI(
+        title="codekb-local-bridge", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
+    )
+    app.state.settings = settings
+    app.state.store = store
+    app.state.ledger = ledger
+    app.state.embedder = embedder
+    app.state.llm = llm
+    app.state.now = now
+    app.state.counters = collections.Counter()
+    # Bounded: the catch-all is reachable without a signature (the counter keeps the full count).
+    app.state.unknown_ops = deque(maxlen=100)
+    app.state.started_at = now_iso(now())
+
+    @app.exception_handler(AwsError)
+    async def _aws_error(request: Request, exc: AwsError) -> JSONResponse:
+        return aws_error_response(exc.code, exc.message, exc.status)
+
+    @app.exception_handler(Exception)
+    async def _internal_error(request: Request, exc: Exception) -> JSONResponse:
+        # Keep the AWS error shape so boto3 reports a proper code; log type only, not content.
+        logger.error("internal error on %s %s: %s", request.method, request.url.path, type(exc).__name__)
+        return aws_error_response("InternalServerException", "Internal error in the bridge", 500)
+
+    # Routes for real operations are registered here, before the catch-all.
+    register_health_routes(app)
+    register_bedrock_routes(app)
+    register_vector_routes(app)
+    _register_catch_all(app)
+    return app
+
+
+def _register_catch_all(app: FastAPI) -> None:
+    @app.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
+    async def _unknown(request: Request, rest: str) -> JSONResponse:
+        op = f"{request.method} {request.url.path}"
+        app.state.counters["unknown"] += 1
+        app.state.unknown_ops.append(op)
+        logger.warning("unsupported operation: %s", op)
+        return aws_error_response("UnsupportedOperation", f"Operation not supported by the bridge: {op}", 501)
+
+
+def app_from_env() -> FastAPI:
+    """uvicorn factory: `uvicorn --factory bridge.app:app_from_env`."""
+    import httpx
+
+    from .config import load_settings
+    from .embedding import Embedder
+    from .llm.anthropic_backend import AnthropicBackend
+    from .usage import UsageLedger
+    from .vectors.store import VectorStore
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # httpx logs every request URL at INFO (every health check pings Ollama); keep it to warnings.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    settings = load_settings()
+    return create_app(
+        settings,
+        store=VectorStore(settings.database_url, settings.embed_dimension, settings.embed_model),
+        ledger=UsageLedger(settings.usage_db_path),
+        embedder=Embedder(
+            settings.embed_primary_url,
+            settings.embed_fallback_url,
+            settings.embed_model,
+            settings.embed_dimension,
+            settings.embed_primary_timeout,
+            httpx.AsyncClient(),
+        ),
+        llm=AnthropicBackend(settings.anthropic_key_file, settings.max_concurrency),
+        run_startup_checks=True,
+    )

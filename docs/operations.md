@@ -1,0 +1,113 @@
+# Operations
+
+Commands run from the repository root. Tested on macOS with Docker Desktop only.
+
+## Lifecycle
+
+- **Runs only while started.** Every service has `restart: "no"`: nothing starts on its own at
+  boot, after Docker Desktop restarts, or after a crash. Start it when you want to analyse or
+  search, stop it when done.
+- **The only running cost is model API tokens**, counted by the bridge (see
+  [configuration.md](configuration.md#spending-limits)). An idle stack makes no Claude calls.
+  Embeddings run on your own Ollama; the compose health check calls `/healthz` every 30 s, which
+  does one small embedding on each configured Ollama endpoint (and so keeps a fallback host awake).
+- **Data lives in three Docker volumes**, inside Docker Desktop's virtual disk on this machine:
+
+  | Volume | Holds | If lost |
+  |---|---|---|
+  | `pgvector_data` | Vectors and their metadata | Re-analyse each space; pays the model cost again |
+  | `storage_data` | CodeKB's files (space records, analysis output) | Spaces disappear from CodeKB; re-analyse |
+  | `bridge_state` | Usage ledger | The limits start counting from 0 again |
+
+  The volume names get the compose project prefix (`docker volume ls | grep codekb`).
+- **These delete data:** `docker compose down -v`, `docker volume rm` of one of the volumes, and
+  Docker Desktop's *Reset to factory defaults*, *Clean / Purge data* or uninstall.
+  `docker compose down` (without `-v`), `stop` and restarts keep it.
+- **There is no backup.** Make one by hand if you need it (below).
+
+## Start and stop
+
+```sh
+docker compose up -d --build       # start the bridge, pgvector and SeaweedFS
+scripts/preflight.sh codekb.env    # before creating a space: every check must pass
+docker compose stop                # stop, keep data
+docker compose down                # stop and remove containers, keep data
+```
+
+Start CodeKB itself with its env file and the bucket host alias:
+
+```sh
+docker run -d --name codekb -p 127.0.0.1:8000:8000 --env-file codekb.env \
+  --add-host codekb-files.host.docker.internal:host-gateway codekb:v1.2.1
+```
+
+## Emergency stop
+
+```sh
+docker compose stop bridge
+```
+
+CodeKB's model and vector calls then fail at once (connection refused) and no further tokens
+are spent. Requests already sent to the Claude API finish on Anthropic's side and are billed.
+
+## Health and usage
+
+```sh
+curl -s 127.0.0.1:8787/healthz
+```
+
+Returns 200 when the database, usage ledger and embedding endpoints are reachable, 503
+otherwise. For the model it reports only the configured backend name: it does not call the
+Claude API, so a wrong or empty-credit key still shows 200. Each call embeds a short text on
+every Ollama endpoint.
+
+```sh
+python scripts/e2e_probe.py stats      # needs Python with boto3 and httpx (requirements-dev.txt)
+```
+
+A signed request to `/_bridge/stats`. It returns:
+
+- `usage`: `day_total` (current UTC day) and `grand_total` (ledger lifetime);
+- `counters`: model calls, embeddings by backend, refusals by reason, redactions;
+- `vector_rows`;
+- `unknown_ops`: calls the bridge does not serve, since the bridge started. Anything here means
+  CodeKB used an API this release does not cover.
+
+## Backup and restore (manual)
+
+Vectors are derived data: losing them costs a re-analysis, and paying the model again. Back up
+if that cost matters.
+
+```sh
+# vectors
+docker compose exec -T pgvector pg_dump -U bridge bridge > vectors.sql
+# usage ledger (consistent copy while running)
+docker compose exec -T bridge python -c "import sqlite3; s=sqlite3.connect('/state/usage.sqlite3'); d=sqlite3.connect('/state/usage-backup.sqlite3'); s.backup(d); d.close()"
+docker compose cp bridge:/state/usage-backup.sqlite3 ./usage.sqlite3
+docker compose exec -T bridge rm /state/usage-backup.sqlite3
+```
+
+Restore vectors into an empty database with
+`docker compose exec -T pgvector psql -U bridge bridge < vectors.sql`. The restore was not
+tested for this release.
+
+## Removing everything
+
+```sh
+docker compose down -v                 # deletes all three volumes, including the usage ledger
+rm -r ~/.config/codekb-bridge          # generated secrets (not your Claude API key file elsewhere)
+```
+
+After this the spending limits start from 0.
+
+## Upgrading CodeKB
+
+The bridge is tested against the CodeKB version in `compat/codekb.json`. For a new version:
+
+1. Update `codekb_tag` and `codekb_commit` in `compat/codekb.json`.
+2. `scripts/fetch_codekb.sh` to fetch and build that tag, then record the new Dockerfile hash,
+   image ID and boto3/botocore versions in `compat/codekb.json`.
+3. `scripts/run_codekb_contract.sh`: CodeKB's own clients against the bridge, with fake model
+   and embedding backends (no tokens).
+4. `scripts/e2e.sh`: a full analysis of a small public repository. This spends model tokens.
+5. Check `unknown_ops` in the stats. Anything new is an API the bridge must learn first.

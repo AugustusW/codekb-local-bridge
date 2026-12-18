@@ -1,0 +1,8 @@
+-r requirements.txt
+pytest==9.2.0
+pytest-asyncio==1.5.0
+PyYAML==6.0.5
+ruff==0.17.8
+boto3==1.43.106
+# Only for the snapshot test of the redaction rules copied from it (spec component 4).
+detect-secrets==1.5.0
