@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-19)
 
 - Linux hosts (x86_64 and arm64):
   - The bridge starts as root, copies the compose secrets into a tmpfs readable by its own user,
