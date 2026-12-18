@@ -9,8 +9,9 @@ from urllib.parse import urlsplit
 
 from .errors import ConfigError
 
-IMPLEMENTED_BACKENDS = ("anthropic", "bedrock")
 KNOWN_BACKENDS = ("anthropic", "batch", "bedrock")
+# Message Batches API limit on requests per batch.
+BATCH_API_MAX_REQUESTS = 100_000
 # Read by AWS SDKs and visible in `docker inspect`; the bedrock backend takes its credentials
 # from files instead, so these are refused when it is selected.
 FORBIDDEN_AWS_ENV = (
@@ -54,6 +55,12 @@ class Settings:
     bedrock_session_token: str | None = None
     bedrock_bearer_token: str | None = None
     bedrock_read_timeout: float = 1800.0
+    batch_window_seconds: float = 5.0
+    batch_max_wait_seconds: float = 60.0
+    batch_poll_seconds: float = 30.0
+    batch_max_requests: int = 10000
+    batch_result_ttl_seconds: float = 120.0
+    batch_delete_after_read: bool = True
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -87,6 +94,42 @@ def _float(env: Mapping[str, str], name: str, default: float) -> float:
     if value <= 0:
         raise ConfigError(f"{name} must be > 0, got {value}")
     return value
+
+
+def _number(env: Mapping[str, str], name: str, default: float, minimum: float) -> float:
+    raw = env.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ConfigError(f"{name} must be a number, got {raw!r}") from None
+    if value < minimum:
+        raise ConfigError(f"{name} must be >= {minimum:g}, got {raw}")
+    return value
+
+
+def _batch_settings(env: Mapping[str, str]) -> dict:
+    window = _number(env, "BRIDGE_BATCH_WINDOW_SECONDS", 5.0, 1)
+    max_wait = _number(env, "BRIDGE_BATCH_MAX_WAIT_SECONDS", max(60.0, window), 1)
+    if max_wait < window:
+        raise ConfigError("BRIDGE_BATCH_MAX_WAIT_SECONDS must be >= BRIDGE_BATCH_WINDOW_SECONDS")
+    max_requests = _int(env, "BRIDGE_BATCH_MAX_REQUESTS", 10000, minimum=1)
+    if max_requests > BATCH_API_MAX_REQUESTS:
+        raise ConfigError(
+            f"BRIDGE_BATCH_MAX_REQUESTS must be <= {BATCH_API_MAX_REQUESTS}, got {max_requests}"
+        )
+    delete = env.get("BRIDGE_BATCH_DELETE_AFTER_READ", "").strip().lower() or "true"
+    if delete not in ("true", "false"):
+        raise ConfigError("BRIDGE_BATCH_DELETE_AFTER_READ must be true or false")
+    return {
+        "batch_window_seconds": window,
+        "batch_max_wait_seconds": max_wait,
+        "batch_poll_seconds": _number(env, "BRIDGE_BATCH_POLL_SECONDS", 30.0, 5),
+        "batch_max_requests": max_requests,
+        "batch_result_ttl_seconds": _number(env, "BRIDGE_BATCH_RESULT_TTL_SECONDS", 120.0, 0),
+        "batch_delete_after_read": delete == "true",
+    }
 
 
 def _list(env: Mapping[str, str], name: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
@@ -203,9 +246,9 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
     backend = env.get("BRIDGE_LLM_BACKEND", "").strip() or "anthropic"
     if backend not in KNOWN_BACKENDS:
         raise ConfigError(f"BRIDGE_LLM_BACKEND must be one of {', '.join(KNOWN_BACKENDS)}, got {backend!r}")
-    if backend not in IMPLEMENTED_BACKENDS:
-        raise ConfigError(f"BRIDGE_LLM_BACKEND={backend} is not implemented in this release")
-    bedrock = _bedrock_settings(env) if backend == "bedrock" else {}
+    extra = _bedrock_settings(env) if backend == "bedrock" else {}
+    if backend == "batch":
+        extra = _batch_settings(env)
 
     return Settings(
         access_key_id=_required(env, "BRIDGE_ACCESS_KEY_ID"),
@@ -224,11 +267,13 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         llm_backend=backend,
         model_map=_model_map(env),
         strip_fields=_list(env, "BRIDGE_STRIP_FIELDS"),
-        anthropic_key_file=_required(env, "BRIDGE_ANTHROPIC_KEY_FILE") if backend == "anthropic" else None,
+        anthropic_key_file=(
+            _required(env, "BRIDGE_ANTHROPIC_KEY_FILE") if backend in ("anthropic", "batch") else None
+        ),
         max_tokens_cap=_int(env, "BRIDGE_MAX_TOKENS_CAP", 128000, minimum=1),
         daily_token_limit=_int(env, "BRIDGE_DAILY_TOKEN_LIMIT", 2_000_000, minimum=1),
         total_token_limit=_int(env, "BRIDGE_TOTAL_TOKEN_LIMIT", 0),
         max_concurrency=_int(env, "BRIDGE_MAX_CONCURRENCY", 8, minimum=1),
         redaction=env.get("BRIDGE_REDACTION", "").strip().lower() != "off",
-        **bedrock,
+        **extra,
     )

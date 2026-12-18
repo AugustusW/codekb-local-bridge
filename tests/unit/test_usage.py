@@ -101,3 +101,13 @@ def test_concurrent_reserve_never_exceeds_limit(tmp_path):
     check = UsageLedger(path)
     check.open()
     assert check.day_total(D1) == 100
+
+
+def test_reserved_total_counts_only_open_reservations(ledger):
+    a = ledger.reserve(D1, 60, 1000, 0)
+    b = ledger.reserve(D1, 30, 1000, 0)
+    ledger.reserve(D1, 10, 1000, 0)
+    ledger.settle(a, 50)
+    ledger.release(b)
+    assert ledger.reserved_total() == 10
+    assert ledger.grand_total() == 60  # settled 50 + the open 10

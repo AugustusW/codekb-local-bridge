@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, Response
 from .auth import verify_request
 from .embedding import EmbeddingError
 from .errors import AwsError
-from .limits import check_max_tokens, estimate_tokens, resolve_model, utc_day
+from .limits import check_max_tokens, estimate_tokens, resolve_model, usage_tokens, utc_day
 from .llm.base import ForwardError, LLMError
 from .redaction import redact_messages
 
@@ -30,6 +30,10 @@ LLM_ERRORS = {
     "server": ("ServiceUnavailableException", 503),
     "timeout": ("ModelTimeoutException", 408),
 }
+
+
+# Message Batches refuses these (2026-12 docs); max_tokens >= 1 is already enforced.
+BATCH_UNSUPPORTED = ("stream", "speed", "fallbacks")
 
 
 def _reject_constant(name: str):
@@ -61,7 +65,7 @@ def _forward_usage(result) -> int | None:
         body = None
     if isinstance(body, dict) and isinstance(body.get("usage"), dict):
         try:
-            return _usage_tokens(body)
+            return usage_tokens(body)
         except (TypeError, ValueError):
             pass
     counts = [result.headers.get(f"x-amzn-bedrock-{k}-token-count", "") for k in ("input", "output")]
@@ -85,12 +89,6 @@ def _parse(raw: bytes, *, strict_keys: bool = False) -> dict:
     if not isinstance(body, dict):
         raise AwsError("ValidationException", "Request body must be a JSON object", 400)
     return body
-
-
-def _usage_tokens(response: dict) -> int:
-    usage = response.get("usage") or {}
-    keys = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
-    return sum(int(usage.get(k) or 0) for k in keys)
 
 
 async def reserve_or_undo(ledger, day: str, tokens: int, daily_limit: int, total_limit: int) -> int | None:
@@ -128,7 +126,79 @@ def register_bedrock_routes(app: FastAPI) -> None:
             return await _embed(state, model_id, body)
         if passthrough:
             return await _forward(state, model_id, target, body, raw, request.headers)
+        if getattr(state.llm, "batched", False):
+            return await _batch(state, model_id, target, body, len(raw))
         return await _claude(state, model_id, target, body, len(raw))
+
+    def _payload(state, body: dict) -> dict:
+        """What the Claude API receives: no anthropic_version, no stripped fields, redacted."""
+        settings = state.settings
+        payload = {
+            k: v for k, v in body.items() if k != "anthropic_version" and k not in settings.strip_fields
+        }
+        if settings.redaction:
+            payload, counts = redact_messages(payload)
+            if counts:
+                state.counters["redaction.requests"] += 1
+                logger.info("redaction %s", ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+        return payload
+
+    async def _batch(state, model_id: str, target: str, body: dict, body_bytes: int) -> JSONResponse:
+        """The reservation belongs to the batch item, which settles it whether or not this caller
+        is still waiting (plan S3, decision 2). Identical content joins the open item."""
+        settings = state.settings
+        check_max_tokens(body, settings)
+        unsupported = [k for k in BATCH_UNSUPPORTED if k in body]
+        if unsupported:
+            # Refused here, so one request cannot make the whole batch fail.
+            raise AwsError(
+                "ValidationException", f"{unsupported[0]} is not supported by the batch backend", 400
+            )
+        payload = _payload(state, body)
+        backend = state.llm
+        response = backend.cached(target, payload)
+        if response is None:
+            estimate = estimate_tokens(body_bytes, body["max_tokens"])
+            ledger = state.ledger
+
+            async def reserve() -> int | None:
+                day = utc_day(state.now())
+                return await reserve_or_undo(
+                    ledger, day, estimate, settings.daily_token_limit, settings.total_token_limit
+                )
+
+            async with state.invoke_slots:
+                # Checked again: an identical request may have finished while this one queued.
+                response = backend.cached(target, payload)
+                item = None
+                try:
+                    if response is None:
+                        item, _ = backend.join_or_create(
+                            target, payload, body_bytes, reserve, estimate=estimate
+                        )
+                        response = await asyncio.shield(item.future)
+                except LLMError as e:
+                    # A refused reservation arrives as rate_limit: 429 ThrottlingException.
+                    code, status = LLM_ERRORS[e.kind]
+                    state.counters[f"bedrock.invoke.error.{e.kind}"] += 1
+                    logger.warning(
+                        "invoke model=%s target=%s batch item %s -> %s %d",
+                        model_id,
+                        target,
+                        item.seq if item is not None else "-",
+                        code,
+                        status,
+                    )
+                    raise AwsError(code, e.message, status) from None
+        state.counters["bedrock.invoke.claude"] += 1
+        logger.info(
+            "invoke model=%s target=%s bytes=%d tokens=%d -> 200 (batch)",
+            model_id,
+            target,
+            body_bytes,
+            usage_tokens(response),
+        )
+        return JSONResponse(response)
 
     async def _embed(state, model_id: str, body: dict) -> JSONResponse:
         text = body.get("inputText")
@@ -263,19 +333,10 @@ def register_bedrock_routes(app: FastAPI) -> None:
             settled = False
             sent = False
             try:
-                payload = {
-                    k: v
-                    for k, v in body.items()
-                    if k != "anthropic_version" and k not in settings.strip_fields
-                }
-                if settings.redaction:
-                    payload, counts = redact_messages(payload)
-                    if counts:
-                        state.counters["redaction.requests"] += 1
-                        logger.info("redaction %s", ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+                payload = _payload(state, body)
                 sent = True
                 response = await state.llm.invoke(target, payload)
-                tokens = _usage_tokens(response)
+                tokens = usage_tokens(response)
                 await asyncio.to_thread(ledger.settle, reservation, tokens)
                 settled = True
             except LLMError as e:

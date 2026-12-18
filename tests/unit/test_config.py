@@ -40,9 +40,9 @@ def test_fallback_url_empty_is_none(base_env):
     assert s.embed_fallback_url == "http://host.docker.internal:11434"
 
 
-def test_only_anthropic_backend_accepted(base_env):
-    with pytest.raises(ConfigError, match="not implemented in this release"):
-        load_settings({**base_env, "BRIDGE_LLM_BACKEND": "batch"})
+def test_unknown_backend_rejected(base_env):
+    with pytest.raises(ConfigError, match="BRIDGE_LLM_BACKEND must be one of"):
+        load_settings({**base_env, "BRIDGE_LLM_BACKEND": "vertex"})
 
 
 def test_bad_integer_names_variable(base_env):

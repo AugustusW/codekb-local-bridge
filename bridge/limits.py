@@ -35,3 +35,10 @@ def check_max_tokens(body: dict, settings: Settings) -> None:
 def estimate_tokens(body_bytes: int, max_tokens: int) -> int:
     # Roughly 3 bytes per input token, plus the full output allowance: an upper bound.
     return body_bytes // 3 + max_tokens
+
+
+def usage_tokens(response: dict) -> int:
+    """Tokens billed for one Messages response: input, output and both cache counts."""
+    usage = response.get("usage") or {}
+    keys = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    return sum(int(usage.get(k) or 0) for k in keys)

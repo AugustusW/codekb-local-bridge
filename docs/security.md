@@ -33,6 +33,12 @@ CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
   guardrail off; with the `bedrock` backend and that setting there is **no filtering at all**.
   `bedrock.invoke.forward_no_guardrail` in `/_bridge/stats` counts requests sent without a
   guardrail.
+- **With the `batch` backend** prompts are redacted the same way and sent as a Message Batch.
+  Anthropic stores each batch's prompts and results until the batch is deleted, at most 29
+  days. The bridge deletes each batch once it has read the results
+  (`BRIDGE_BATCH_DELETE_AFTER_READ=true`, the default); with `false` they stay for 29 days. A
+  batch the bridge gave up on, or lost to a restart, is not deleted: delete it in the Claude
+  Console. **Batches are not covered by zero data retention**, even on an account that has it.
 - **Sent to Anthropic:** the prompts CodeKB builds, which contain source code, file paths and
   CodeKB's own instructions, after redaction. Anthropic's data retention terms for your account
   apply.
@@ -70,6 +76,8 @@ CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
   bridge's limits are the only cap on what CodeKB can spend. A dedicated key still helps: its
   usage is separate and it can be revoked alone.
 - **Embedding traffic to another machine is plain HTTP.**
+- **Batch prompts and results are stored at Anthropic** until deleted (at most 29 days), and
+  batches are not covered by zero data retention.
 - **AWS permissions for the `bedrock` backend are yours to limit.** Give the credential only
   `bedrock:InvokeModel`, on the inference profiles in `BRIDGE_MODEL_MAP` and the foundation
   models behind them (a cross-region profile needs both, in every region it routes to). This

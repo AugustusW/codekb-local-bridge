@@ -86,6 +86,45 @@ With `BRIDGE_LLM_BACKEND=bedrock` (not tested against real AWS):
 | `bedrock.invoke.forward_no_guardrail` | Requests forwarded without a guardrail header | Turn on CodeKB's Bedrock guardrail |
 | `bedrock.invoke.budget_refused` | Refused by the bridge's token limits | Limits |
 
+### Batch backend counters
+
+With `BRIDGE_LLM_BACKEND=batch`, `/_bridge/stats` also returns `batch_inflight` (each sent batch
+still waiting: its ID, number of requests, age in seconds and reserved tokens) and
+`usage.reserved` (tokens held by reservations not yet settled or released, already included in
+the totals).
+
+| Counter | Means | Look at |
+|---|---|---|
+| `batch.submitted` / `batch.requests` | Batches created, and requests in them | Requests per batch: low means the window closes too early |
+| `batch.dedup_joined` | Requests that joined an identical waiting request | Usually CodeKB re-sending after its read timeout: raise `CODEKB_BEDROCK_READ_TIMEOUT` |
+| `batch.ttl_hit` | Requests answered from a recent identical success | Set `BRIDGE_BATCH_RESULT_TTL_SECONDS=0` when measuring |
+| `batch.result.<type>` | Results by type: `succeeded`, `errored`, `canceled`, `expired` | `expired`: the batch took more than 24 hours |
+| `batch.result_missing` | A request had no result line; its reservation was kept and the batch is not deleted | Should stay 0; check the batch in the Console |
+| `batch.create_rejected.<kind>` | Creating a batch was refused or never sent (`validation`, `auth`, `rate_limit`, `connect`, `config`: the key file could not be read); reservations released | `auth`: the key; `rate_limit`: the account's batch limits |
+| `batch.create_unknown` | Creating a batch timed out or got a server error; reservations kept | Each one may be billed twice, see [Batch backend](configuration.md#batch-backend) |
+| `batch.poll_error` | A status check failed; the bridge keeps trying | Network |
+| `batch.abandoned` | The bridge stopped waiting for a batch: 20 failed checks in a row, a 401, 403 or 404, more than 25 hours, or results that could not be read; reservations kept. The batch is not deleted | The batch in the Console |
+| `batch.delete_failed` | A batch could not be deleted after reading | Delete it in the Console |
+| `batch.ledger_error` | An answer went out but the ledger could not record it | The `bridge_state` volume |
+
+**Restarts.** A batch already sent is lost to the bridge when it restarts: its callers get an
+error, its reservations stay, and Anthropic still processes (and bills) it. Requests still
+waiting to be sent give their reservations back on a normal stop. CodeKB sends the lost requests
+again, into new batches. To see or cancel a batch, open the Batches page of the Claude Console.
+
+**Releasing stuck reservations.** Reservations of lost batches stay in `usage.reserved`. Once
+`batch_inflight` is empty and the lost batches have ended in the Console, release them:
+
+```sh
+docker compose exec -T bridge python -c "import sqlite3; c=sqlite3.connect('/state/usage.sqlite3'); print(c.execute(\"UPDATE usage SET state='released' WHERE state='reserved'\").rowcount); c.commit()"
+```
+
+This releases every open reservation, so run it only while no request is in progress. The
+tokens the lost batches were billed for are then not counted; compare with the Console.
+
+**Measuring a run.** Set `BRIDGE_BATCH_RESULT_TTL_SECONDS=0`, or a repeated run can be answered
+from kept results and look cheaper than it is.
+
 To go back to the Claude API: run `docker compose up -d --force-recreate bridge` without
 `-f compose.bedrock.yaml` (a plain restart keeps the old secret mounts). The usage ledger is the
 same for both.

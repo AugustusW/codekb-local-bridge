@@ -32,8 +32,8 @@ Required settings have no default; the bridge refuses to start without them.
 | `BRIDGE_EMBED_MODEL` | Ollama model name. | `bge-m3` | |
 | `BRIDGE_EMBED_DIMENSION` | Vector size. Must equal the model's output and CodeKB's index dimension (1024 in CodeKB v1.2.1). | `1024` | |
 | `BRIDGE_EMBED_MODEL_IDS` | Bedrock model IDs that are treated as embedding requests. | `amazon.titan-embed-text-v2:0` | |
-| `BRIDGE_LLM_BACKEND` | Model backend: `anthropic` (the Claude API) or `bedrock` (forwards to Amazon Bedrock; see [Bedrock backend](#bedrock-backend)). `batch` is reserved and refused. | `anthropic` | |
-| `BRIDGE_ANTHROPIC_KEY_FILE` | File holding the Claude API key. Required only with the `anthropic` backend. Set by `compose.yaml` to the mounted secret. | required for `anthropic` (set by compose) | `/run/secrets/anthropic_api_key` |
+| `BRIDGE_LLM_BACKEND` | Model backend: `anthropic` (the Claude API), `batch` (Claude Message Batches, half price, slow; see [Batch backend](#batch-backend)) or `bedrock` (forwards to Amazon Bedrock; see [Bedrock backend](#bedrock-backend)). | `anthropic` | |
+| `BRIDGE_ANTHROPIC_KEY_FILE` | File holding the Claude API key. Required with the `anthropic` and `batch` backends. Set by `compose.yaml` to the mounted secret. | required for `anthropic` and `batch` (set by compose) | `/run/secrets/anthropic_api_key` |
 | `ANTHROPIC_API_KEY` | **Must not be set.** The bridge refuses to start if it is, so the key never shows in `docker inspect` or process listings. | | |
 | `BRIDGE_MODEL_MAP` | JSON object: CodeKB model ID → Anthropic model. Every model ID CodeKB sends must be listed; others get 400. | required | `{"us.anthropic.claude-opus-4-6-v1":"claude-haiku-5-5"}` |
 | `BRIDGE_STRIP_FIELDS` | Comma-separated request fields removed before forwarding. Empty for CodeKB v1.2.1 (every field it sends is accepted by the Claude API). | empty | |
@@ -103,6 +103,58 @@ secret for it yourself if you use temporary credentials. The override uses Compo
 Switching between `compose.yaml` alone and the override changes the bridge's secret mounts: run
 `up -d --force-recreate bridge`, since Compose does not recreate a container for a changed secret
 source alone.
+
+## Batch backend
+
+With `BRIDGE_LLM_BACKEND=batch` the bridge collects the Claude requests that arrive together into
+one [Message Batch](https://platform.claude.com/docs/en/build-with-claude/batch-processing),
+waits for it to finish and answers each waiting request. Batch usage costs half the standard
+price.
+
+| Variable | What it does | Default |
+|---|---|---|
+| `BRIDGE_BATCH_WINDOW_SECONDS` | Send the collected requests once no new request has arrived for this long. At least 1. | `5` |
+| `BRIDGE_BATCH_MAX_WAIT_SECONDS` | Send them at the latest this long after the first one arrived. At least the window. | `60` |
+| `BRIDGE_BATCH_POLL_SECONDS` | How often to check a sent batch. At least 5. | `30` |
+| `BRIDGE_BATCH_MAX_REQUESTS` | Most requests in one batch (the API allows 100,000). | `10000` |
+| `BRIDGE_BATCH_RESULT_TTL_SECONDS` | How long a successful answer is kept for a repeated identical request. `0` turns this off. | `120` |
+| `BRIDGE_BATCH_DELETE_AFTER_READ` | Delete each batch from your Anthropic workspace once its results are read (`true` or `false`). | `true` |
+
+**Change three CodeKB settings** in `codekb.env` (the bridge logs this reminder at start-up):
+
+| CodeKB setting | Value | Why |
+|---|---|---|
+| `CODEKB_BEDROCK_READ_TIMEOUT` | `86400` | A batch can take up to 24 hours. With the default 1800, CodeKB gives up after 30 minutes and sends the request again. |
+| `CODEKB_LLM_STARTUP_CHECK` | `false` | The start-up check waits 60 seconds for one answer, which a batch does not give. It would only log a warning, but its request still goes into a batch and is billed. |
+| `CODEKB_SUMMARIZATION_CONCURRENCY` | at most `BRIDGE_MAX_CONCURRENCY` | See below. |
+
+**Concurrency, batch size and reservations.** Each waiting request holds one of the
+`BRIDGE_MAX_CONCURRENCY` slots until its answer arrives, so while every caller stays connected a
+batch holds at most that many requests and the reservations held at once are at most
+`BRIDGE_MAX_CONCURRENCY` × (request bytes ÷ 3 + `max_tokens`), roughly 130k each with CodeKB's
+`max_tokens`. This is not a hard ceiling: a request whose caller disconnects gives its slot back
+but keeps its reservation until its batch's result arrives, and new requests can then reserve
+again. `usage.reserved` and `batch_inflight` in `/_bridge/stats` show what is held. CodeKB's
+default summarization concurrency is 40; to put a whole depth in one batch, set both to 40 and
+make `BRIDGE_DAILY_TOKEN_LIMIT` comfortably larger than 40 × 130k (5.2M). Each depth waits at
+least `BRIDGE_BATCH_WINDOW_SECONDS` plus the batch's processing time.
+
+**Identical requests.** A request whose model and body are identical to one already waiting
+joins it: one request is sent, one reservation is held, and every caller gets the same answer.
+This covers CodeKB sending a request again after its own timeout. For
+`BRIDGE_BATCH_RESULT_TTL_SECONDS` after a success, an identical request is answered from that
+result without sending or reserving anything (`batch.ttl_hit`). Failures are never reused: the
+next identical request is sent again.
+
+**What is billed.** Anthropic bills succeeded requests only; errored, cancelled and expired ones
+are free. The ledger follows the same rule: succeeded requests settle to their reported usage,
+the others release their reservation. If creating a batch fails with a timeout or a server
+error, the bridge cannot tell whether the batch exists: it keeps the reservation and answers
+with an error, and when CodeKB sends the request again it goes into a new batch. If the first
+batch did exist, that request is billed twice (`batch.create_unknown` counts these).
+
+Requests with `stream`, `speed` or `fallbacks` are refused with a 400, since the Batches API does
+not accept them.
 
 ## Compose settings (`.env` next to `compose.yaml`)
 

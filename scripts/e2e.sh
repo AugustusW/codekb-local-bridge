@@ -6,6 +6,9 @@
 #   bash scripts/e2e.sh --drop bedrock   negative control: CodeKB loses one endpoint override
 #   (also --drop s3vectors, --drop s3)   and the real AWS host is pointed at 127.0.0.1
 #
+# Batch backend: E2E_CODEKB_SET="CODEKB_BEDROCK_READ_TIMEOUT=86400 CODEKB_LLM_STARTUP_CHECK=false
+# CODEKB_SUMMARIZATION_CONCURRENCY=40" E2E_READY_TIMEOUT_S=14400 bash scripts/e2e.sh
+#
 # Does not use CodeKB's run-container.sh (it forwards the shell's AWS_* and mounts ~/.aws).
 # Results: ~/.local/state/codekb-local-bridge/e2e-runs/<timestamp>-<mode>/ (outside the repository:
 # the run directory holds the generated CodeKB env file, which contains the shared secret).
@@ -37,6 +40,12 @@ umask 077
 ENV_FILE="$OUT/codekb.env"
 sed -e "s|^AWS_SECRET_ACCESS_KEY=.*|AWS_SECRET_ACCESS_KEY=$(tr -d '\n' < "$SECRETS_DIR/bridge_secret_access_key")|" \
     examples/codekb.env.example > "$ENV_FILE"
+# E2E_CODEKB_SET="KEY=VALUE KEY=VALUE": replace those CodeKB settings (batch mode needs three).
+for kv in ${E2E_CODEKB_SET:-}; do
+  key="${kv%%=*}"
+  sed -i '' "/^$key=/d" "$ENV_FILE"
+  echo "$kv" >> "$ENV_FILE"
+done
 # CodeKB forces virtual-hosted S3 addressing (bucket in the host name), so the bucket's host
 # name must resolve to the Docker host; SeaweedFS accepts it through -s3.domainName.
 ADD_HOSTS=(--add-host "$BUCKET.host.docker.internal:host-gateway")

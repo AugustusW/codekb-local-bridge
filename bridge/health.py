@@ -58,6 +58,13 @@ async def startup_checks(settings, store, ledger, embedder, llm) -> None:
             "bedrock backend sends request bodies unchanged: bridge redaction and BRIDGE_STRIP_FIELDS "
             "do not apply; enable CodeKB's Bedrock guardrail"
         )
+    if settings.llm_backend == "batch":
+        logger.warning(
+            "batch backend: answers take minutes to hours. In codekb.env set "
+            "CODEKB_BEDROCK_READ_TIMEOUT=86400 and CODEKB_LLM_STARTUP_CHECK=false, and keep "
+            "CODEKB_SUMMARIZATION_CONCURRENCY at or below BRIDGE_MAX_CONCURRENCY (%d)",
+            settings.max_concurrency,
+        )
     logger.info("startup checks passed (llm backend: %s)", settings.llm_backend)
 
 
@@ -98,7 +105,9 @@ def register_health_routes(app: FastAPI) -> None:
                     "day": day,
                     "day_total": await asyncio.to_thread(ledger.day_total, day),
                     "grand_total": await asyncio.to_thread(ledger.grand_total),
+                    "reserved": await asyncio.to_thread(ledger.reserved_total),
                 },
+                **({"batch_inflight": state.llm.inflight()} if getattr(state.llm, "batched", False) else {}),
                 "vector_rows": await state.store.count() if state.store is not None else 0,
                 "started_at": state.started_at,
             }

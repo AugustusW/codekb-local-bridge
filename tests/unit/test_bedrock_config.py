@@ -183,6 +183,5 @@ def test_anthropic_backend_has_no_bedrock_settings(base_env):
     assert s.bedrock_region is None and s.bedrock_endpoint_url is None
 
 
-def test_batch_still_not_implemented(base_env):
-    with pytest.raises(ConfigError, match="not implemented"):
-        load_settings({**base_env, "BRIDGE_LLM_BACKEND": "batch"})
+def test_batch_backend_is_implemented(base_env):
+    assert load_settings({**base_env, "BRIDGE_LLM_BACKEND": "batch"}).llm_backend == "batch"

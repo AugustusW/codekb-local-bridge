@@ -84,3 +84,11 @@ class UsageLedger:
     def grand_total(self) -> int:
         with self._lock:
             return self._sum()
+
+    def reserved_total(self) -> int:
+        """Tokens held by reservations not yet settled or released (included in the totals)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COALESCE(SUM(tokens), 0) FROM usage WHERE state = 'reserved'"
+            ).fetchone()
+            return int(row[0])

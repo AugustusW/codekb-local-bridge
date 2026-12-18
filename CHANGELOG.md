@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 (2026-12-18)
+
+- `batch` model backend: collects the Claude requests that arrive together into one Message
+  Batch (half price), with the same redaction and limits. Identical requests share one request
+  and one reservation; each reservation is settled when its result arrives, whether or not
+  CodeKB is still waiting. `/_bridge/stats` adds `batch_inflight` and `usage.reserved`.
+  Tested end to end once against the Batches API with CodeKB v1.2.1 (markupsafe, five batches,
+  about two minutes each).
+- `scripts/e2e.sh`: `E2E_CODEKB_SET` replaces CodeKB settings for a run.
+
 ## 0.1.0 (2026-12-18)
 
 First working version, tested against CodeKB v1.2.1 on macOS with Docker Desktop.

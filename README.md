@@ -33,7 +33,6 @@ What does **not** work:
   (`api/app.py`). Private repositories by Git URL do not work either. Use
   `scripts/analyze_zip.sh` for both.
 - CodeKB user login (it supports only Amazon Cognito; it is switched off, see [Security](#security)).
-- The `batch` model backend (Claude Message Batches): reserved name, not implemented.
 
 Model backends:
 
@@ -41,7 +40,7 @@ Model backends:
 |---|---|---|
 | `anthropic` (default) | The Claude API, after secret redaction | Tested end to end with CodeKB v1.2.1 |
 | `bedrock` | Amazon Bedrock, re-signed with your AWS credentials, body unchanged | **Not tested against real AWS.** Tested only against a local fake Bedrock, with signatures compared to the boto3 client's. See [Bedrock backend](docs/configuration.md#bedrock-backend) |
-| `batch` | | Not implemented |
+| `batch` | Claude Message Batches (half price), after secret redaction | Tested end to end with CodeKB v1.2.1 against the Batches API, once, on a small repository. See [Batch backend](docs/configuration.md#batch-backend) |
 
 To use the `bedrock` backend, put the AWS credential in a 0600 file, set the region, access key
 ID (for an IAM key pair) and a model map of Bedrock inference profile IDs in `.env.bridge`, and
@@ -50,6 +49,11 @@ start the stack with the override:
 ```sh
 docker compose -f compose.yaml -f compose.bedrock.yaml up -d
 ```
+
+The `batch` backend is slow. CodeKB summarises one call-graph depth at a time and waits for the
+whole depth before starting the next, so each depth waits for one batch: an analysis can take
+tens of minutes to hours, and a batch can take up to 24 hours. It needs three changes in
+`codekb.env`; see [Batch backend](docs/configuration.md#batch-backend).
 
 ## Requirements
 
@@ -164,7 +168,9 @@ What is protected, what each safeguard stops, what remains, and where your code 
 [docs/security.md](docs/security.md). In short:
 
 - Source code goes to the Claude API after redaction of known secret formats (33 token patterns plus private key blocks). **Personal data
-  is not filtered.** With the `bedrock` backend it goes to Amazon Bedrock **unchanged**: the
+  is not filtered.** With the `batch` backend Anthropic also stores each batch's prompts and
+  results until the batch is deleted (the bridge deletes it after reading by default; at most
+  29 days); batches are not covered by zero data retention. With the `bedrock` backend it goes to Amazon Bedrock **unchanged**: the
   bridge does not redact; turn on CodeKB's Bedrock guardrail instead.
 - CodeKB runs **without login**: publish its port on 127.0.0.1, on a machine only you use.
 - The bridge and storage listen on 127.0.0.1 only, and the bridge verifies AWS SigV4

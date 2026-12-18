@@ -1,5 +1,6 @@
 """FastAPI application: AWS-compatible routes, error shape, and traffic counters."""
 
+import asyncio
 import collections
 import contextlib
 import logging
@@ -45,6 +46,8 @@ def create_app(
         try:
             yield
         finally:
+            if hasattr(llm, "aclose"):
+                await llm.aclose()  # before the ledger closes: shutdown releases unsent items
             for c in http_clients:
                 await c.aclose()
             if store is not None:
@@ -62,6 +65,18 @@ def create_app(
     app.state.llm = llm
     app.state.now = now
     app.state.counters = collections.Counter()
+    if getattr(llm, "batched", False):
+        # Batch items finish after their callers may have gone: the backend settles them.
+        llm.counters = app.state.counters
+        if ledger is not None:
+
+            async def settle(reservation: int, tokens: int | None) -> None:
+                await asyncio.to_thread(ledger.settle, reservation, tokens)
+
+            async def release(reservation: int, _tokens: int | None) -> None:
+                await asyncio.to_thread(ledger.release, reservation)
+
+            llm.attach_ledger(settle, release)
     # Bounded: the catch-all is reachable without a signature (the counter keeps the full count).
     app.state.unknown_ops = deque(maxlen=100)
     app.state.started_at = now_iso(now())
@@ -123,6 +138,18 @@ def app_from_env() -> FastAPI:
             secret_access_key=settings.bedrock_secret_access_key,
             session_token=settings.bedrock_session_token,
             bearer_token=settings.bedrock_bearer_token,
+        )
+    elif settings.llm_backend == "batch":
+        from .llm.batch_backend import BatchBackend
+
+        llm = BatchBackend(
+            settings.anthropic_key_file,
+            window=settings.batch_window_seconds,
+            max_wait=settings.batch_max_wait_seconds,
+            poll=settings.batch_poll_seconds,
+            max_requests=settings.batch_max_requests,
+            result_ttl=settings.batch_result_ttl_seconds,
+            delete_after_read=settings.batch_delete_after_read,
         )
     else:
         llm = AnthropicBackend(settings.anthropic_key_file, settings.max_concurrency)

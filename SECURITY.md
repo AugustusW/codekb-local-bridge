@@ -6,7 +6,7 @@ Security fixes go into the latest release and the default branch.
 
 | Version                  | Supported |
 |--------------------------|-----------|
-| 0.1.x (latest release)   | ✅         |
+| 0.2.x (latest release)   | ✅         |
 | default branch, latest   | ✅         |
 | anything older           | ❌         |
 
@@ -33,6 +33,9 @@ data flow and the safeguards; the points below are by design, not defects.
   The signature check stops web pages and programs that do not have the secret, not ones that do.
 - **Your code is sent to Anthropic.** Summarising is the point. The prompts CodeKB builds contain
   source code and file paths; Anthropic's terms for your account apply.
+- **With the `batch` backend your code is stored at Anthropic until the batch is deleted.** The
+  bridge deletes each batch after reading it by default; a batch it gave up on or lost to a
+  restart stays up to 29 days. Batches are not covered by zero data retention.
 - **With the `bedrock` backend your code is sent to Amazon Bedrock without redaction.** The bridge
   forwards the body unchanged and relies on CodeKB's Bedrock guardrail, which the example
   `codekb.env` turns off. This backend has not been tested against real AWS.
