@@ -98,6 +98,10 @@ def test_ledger_commands_in_operations_md_work_as_the_bridge_user(image, tmp_pat
         "c.backup(sqlite3.connect('/tmp/state/backup.sqlite3'))\n"
         "print('ok')\n"
     )
+    # On Linux the bind mount keeps host modes, and pytest's tmp_path is 0700 for the test user:
+    # the bridge user (10001) must be able to read the script.
+    tmp_path.chmod(0o755)
+    (tmp_path / "ledger.py").chmod(0o644)
     setup = (
         'mkdir -p /tmp/state && python -c "import sqlite3; '
         "sqlite3.connect('/tmp/state/usage.sqlite3').execute('create table usage(state text)')\" "
