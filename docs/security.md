@@ -82,9 +82,19 @@ CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
   `bedrock:InvokeModel`, on the inference profiles in `BRIDGE_MODEL_MAP` and the foundation
   models behind them (a cross-region profile needs both, in every region it routes to). This
   advice is not tested against real AWS.
-- **Secrets on Linux hosts are untested.** Compose file secrets keep the host file's owner and
-  mode; on macOS Docker Desktop the containers can read the 0600 files, on a Linux host they may
-  not. This release was tested on macOS only.
+- **Secret files and container users.** Compose file secrets keep the host file's owner and
+  mode (0600, owned by you), which other users inside the containers cannot read on Linux.
+  - The bridge starts as root only to copy them into a tmpfs (`/run/bridge-secrets`, files 0400
+    owned by the bridge user), then drops to uid 10001 for good (`setpriv`). It runs with
+    `cap_drop: ALL` plus the five capabilities the copy and the drop need, and
+    `no-new-privileges`; after the drop it holds none (the bounding set keeps those five, which
+    `no-new-privileges` stops an unprivileged process from regaining).
+  - The storage copies its credentials file the same way before its own entrypoint drops to the
+    `seaweed` user. pgvector reads its password file as root before dropping, so it needs no copy.
+  - The copies live in memory only and disappear with the container. `docker compose exec` now
+    runs as root by default, without the right to write the bridge user's files; use
+    `docker compose exec -u bridge bridge ...` (see [operations](operations.md)).
+  - Rootless Docker, user-namespace remapping and SELinux hosts are not tested.
 
 ## Reporting a problem
 

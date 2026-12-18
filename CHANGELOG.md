@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- Linux hosts (x86_64 and arm64):
+  - The bridge starts as root, copies the compose secrets into a tmpfs readable by its own user,
+    then drops to uid 10001 with no capabilities; the storage does the same for its
+    credentials file. Secret files on the host stay 0600.
+  - Containers reach each other by service name on the compose network. CodeKB is an optional
+    compose service (`--profile codekb`), and an Ollama container is optional
+    (`--profile ollama`). `examples/compose.with-codekb.yaml` is removed.
+  - `scripts/fetch_codekb.sh` builds CodeKB for the host's CPU (`CODEKB_PLATFORM` overrides) and
+    uses `sha256sum` where `shasum` is missing. `compat/codekb.json`: `local_image_id` is now
+    `local_image_id_arm64` (image IDs differ by architecture).
+  - `scripts/preflight.sh`, `analyze_zip.sh` and `e2e.sh` start CodeKB on the compose network
+    (found by its compose labels; `BRIDGE_NETWORK` overrides). `e2e.sh` no longer uses BSD-only
+    `sed -i ''`.
+  - GitHub Actions: tests and ruff, plus `scripts/ci_stack_check.sh` on `ubuntu-24.04` and
+    `ubuntu-24.04-arm`.
+- **Upgrading:**
+  - Run `docker compose up -d --build`; the bridge service now sets `pull_policy: build`, so a
+    plain `up -d` rebuilds it too. Requires Compose v2.24 or later.
+  - Add `bridge:8787` to `BRIDGE_ALLOWED_HOSTS` in `.env.bridge`, then `docker compose up -d`.
+    `scripts/analyze_zip.sh` and `scripts/e2e.sh` now generate CodeKB's env from
+    `examples/codekb.env.example`, which uses the service names; without it they stop before
+    CodeKB starts and say so. A `codekb.env` of your own using `host.docker.internal` keeps
+    working on Docker Desktop.
+  - `docker compose exec bridge` now runs as root without write access to the ledger; the
+    commands in `docs/operations.md` now use `-u bridge`.
+
 ## 0.2.0 (2026-12-18)
 
 - `batch` model backend: collects the Claude requests that arrive together into one Message

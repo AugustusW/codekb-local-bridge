@@ -2,7 +2,7 @@
   "codekb_tag": "v1.2.1",
   "codekb_commit": "99c905c",
   "dockerfile_sha256": "d42d5ec38104779c92e902679b70de3fa94b8ca20bcecebc7a23d140da252cc7",
-  "local_image_id": "sha256:2fc96c4270698ca93d5eebdf971be662f86cffe8937f68dec6f2818018077b0e",
+  "local_image_id_arm64": "sha256:2fc96c4270698ca93d5eebdf971be662f86cffe8937f68dec6f2818018077b0e",
   "image_boto3": "1.43.113",
   "image_botocore": "1.43.113",
   "clone_uv_lock_boto3": "1.43.106",

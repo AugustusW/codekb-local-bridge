@@ -38,25 +38,36 @@ for _ in $(seq 60); do curl -fs 127.0.0.1:8787/healthz >/dev/null && break; slee
 # CodeKB env from the example: the generated secret, and without the dropped override.
 umask 077
 ENV_FILE="$OUT/codekb.env"
+# Removes matching lines (sed -i differs on GNU/BSD). grep exits 1 when no line is left, 2 on error.
+drop_line() {
+  local rc=0
+  grep -v -- "$1" "$ENV_FILE" > "$ENV_FILE.tmp" || rc=$?
+  [ "$rc" -le 1 ] || { rm -f "$ENV_FILE.tmp"; echo "drop_line: grep failed on $ENV_FILE" >&2; exit 1; }
+  mv "$ENV_FILE.tmp" "$ENV_FILE"
+}
 sed -e "s|^AWS_SECRET_ACCESS_KEY=.*|AWS_SECRET_ACCESS_KEY=$(tr -d '\n' < "$SECRETS_DIR/bridge_secret_access_key")|" \
     examples/codekb.env.example > "$ENV_FILE"
 # E2E_CODEKB_SET="KEY=VALUE KEY=VALUE": replace those CodeKB settings (batch mode needs three).
 for kv in ${E2E_CODEKB_SET:-}; do
   key="${kv%%=*}"
-  sed -i '' "/^$key=/d" "$ENV_FILE"
+  drop_line "^$key="
   echo "$kv" >> "$ENV_FILE"
 done
 # CodeKB forces virtual-hosted S3 addressing (bucket in the host name), so the bucket's host
 # name must resolve to the Docker host; SeaweedFS accepts it through -s3.domainName.
-ADD_HOSTS=(--add-host "$BUCKET.host.docker.internal:host-gateway")
+# shellcheck source=compose_network.sh
+. scripts/compose_network.sh
+NETWORK="$(compose_front_network)" || exit 1
+compose_check_bridge_host "$ENV_FILE" || exit 1
+ADD_HOSTS=(--network "$NETWORK" --add-host "$BUCKET.host.docker.internal:host-gateway")
 case "$DROP" in
-  bedrock)   sed -i '' '/^AWS_ENDPOINT_URL_BEDROCK_RUNTIME=/d' "$ENV_FILE"
+  bedrock)   drop_line '^AWS_ENDPOINT_URL_BEDROCK_RUNTIME='
              BLOCKED=(bedrock-runtime.us-east-1.amazonaws.com) ;;
-  s3vectors) sed -i '' '/^AWS_ENDPOINT_URL_S3VECTORS=/d' "$ENV_FILE"
+  s3vectors) drop_line '^AWS_ENDPOINT_URL_S3VECTORS='
              # botocore's endpoint rules send S3 Vectors to *.api.aws (client.meta.endpoint_url
              # still prints amazonaws.com); block both.
              BLOCKED=(s3vectors.us-east-1.api.aws s3vectors.us-east-1.amazonaws.com) ;;
-  s3)        sed -i '' '/^AWS_ENDPOINT_URL_S3=/d' "$ENV_FILE"
+  s3)        drop_line '^AWS_ENDPOINT_URL_S3='
              BLOCKED=(s3.amazonaws.com s3.us-east-1.amazonaws.com "$BUCKET.s3.amazonaws.com" "$BUCKET.s3.us-east-1.amazonaws.com") ;;
   *)         BLOCKED=() ;;
 esac

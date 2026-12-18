@@ -7,10 +7,15 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY bridge ./bridge
+COPY bridge/entrypoint.sh /usr/local/bin/bridge-entrypoint
 
 RUN useradd --system --uid 10001 --home-dir /nonexistent bridge \
-    && mkdir -p /state && chown bridge /state
-USER bridge
+    && mkdir -p /state && chown bridge /state \
+    && chmod 0755 /usr/local/bin/bridge-entrypoint
+
+# No USER line: the entrypoint starts as root only to copy the secrets into a tmpfs the bridge
+# user can read, then drops to uid 10001 (setpriv). See docs/security.md.
+ENTRYPOINT ["/usr/local/bin/bridge-entrypoint"]
 
 EXPOSE 8787
 # --limit-concurrency is not set: the bridge bounds upstream concurrency itself.

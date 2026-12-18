@@ -16,7 +16,7 @@ services:
   bridge:
     environment:
       - BRIDGE_LLM_BACKEND=bedrock
-      - ${BRIDGE_BEDROCK_CREDENTIAL:-BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE}=/run/secrets/bedrock_credential
+      - ${BRIDGE_BEDROCK_CREDENTIAL:-BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE}=/run/bridge-secrets/bedrock_credential
     # Replaces the bridge's secret list from compose.yaml: keep it equal to that list minus
     # anthropic_api_key plus bedrock_credential (tests/unit/test_compose.py checks this).
     secrets: !override

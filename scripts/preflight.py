@@ -194,7 +194,9 @@ def check_files() -> None:
         detail = explain(e)
         if isinstance(e, EndpointConnectionError):
             detail += (
-                f" CodeKB puts the bucket in the host name: start it with "
+                f" CodeKB puts the bucket in the host name ({bucket}.<endpoint host>): with "
+                f"http://storage:8333 the storage service needs the network alias {bucket}.storage "
+                f"in compose.yaml; with host.docker.internal, start CodeKB with "
                 f"--add-host {bucket}.host.docker.internal:host-gateway"
             )
         report(name, False, detail)

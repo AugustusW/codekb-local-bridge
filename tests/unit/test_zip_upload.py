@@ -211,3 +211,24 @@ def test_no_start_hint_is_a_runnable_quoted_command(zipfile, capsys):
     argv = shlex.split(hint)
     assert argv[1].endswith("zip_upload.py")
     assert argv[2:] == ["start", API, "s1", "it's mine"]
+
+
+def test_put_goes_to_the_published_storage_port(monkeypatch):
+    """With service names the presigned URL carries the container port (8333); the host side
+    must use the published STORAGE_PORT, which analyze_zip.sh passes as CODEKB_UPLOAD_PORT."""
+    calls = []
+
+    def send(method, url, headers, data):
+        calls.append((url, headers["Host"]))
+        return 200, b""
+
+    monkeypatch.setenv("CODEKB_UPLOAD_PORT", "18333")
+    zu.put_zip(send, "http://codekb-files.storage:8333/uploads/s1/source.zip?X=1", b"PK")
+    assert calls == [("http://127.0.0.1:18333/uploads/s1/source.zip?X=1", "codekb-files.storage:8333")]
+
+
+def test_put_uses_the_url_port_without_override(monkeypatch):
+    calls = []
+    monkeypatch.delenv("CODEKB_UPLOAD_PORT", raising=False)
+    zu.put_zip(lambda m, u, h, d: (calls.append(u), (200, b""))[1], "http://b.storage:8333/k?X=1", b"PK")
+    assert calls == ["http://127.0.0.1:8333/k?X=1"]

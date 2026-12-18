@@ -34,12 +34,16 @@ docker compose stop                # stop, keep data
 docker compose down                # stop and remove containers, keep data
 ```
 
-Start CodeKB itself with its env file and the bucket host alias:
+Start CodeKB itself on the same network (it reads `codekb.env` next to `compose.yaml`):
 
 ```sh
-docker run -d --name codekb -p 127.0.0.1:8000:8000 --env-file codekb.env \
-  --add-host codekb-files.host.docker.internal:host-gateway codekb:v1.2.1
+docker compose --profile codekb up -d
 ```
+
+While a CodeKB container started by `scripts/analyze_zip.sh` or `scripts/e2e.sh`
+(`codekb-bridge`, `codekb-e2e`) exists, it is attached to the stack's network, and
+`docker compose down` reports that the network has active endpoints. Remove that container
+first (`docker rm -f codekb-bridge`).
 
 ## Emergency stop
 
@@ -116,7 +120,7 @@ again, into new batches. To see or cancel a batch, open the Batches page of the 
 `batch_inflight` is empty and the lost batches have ended in the Console, release them:
 
 ```sh
-docker compose exec -T bridge python -c "import sqlite3; c=sqlite3.connect('/state/usage.sqlite3'); print(c.execute(\"UPDATE usage SET state='released' WHERE state='reserved'\").rowcount); c.commit()"
+docker compose exec -T -u bridge bridge python -c "import sqlite3; c=sqlite3.connect('/state/usage.sqlite3'); print(c.execute(\"UPDATE usage SET state='released' WHERE state='reserved'\").rowcount); c.commit()"
 ```
 
 This releases every open reservation, so run it only while no request is in progress. The
@@ -138,10 +142,13 @@ if that cost matters.
 # vectors
 docker compose exec -T pgvector pg_dump -U bridge bridge > vectors.sql
 # usage ledger (consistent copy while running)
-docker compose exec -T bridge python -c "import sqlite3; s=sqlite3.connect('/state/usage.sqlite3'); d=sqlite3.connect('/state/usage-backup.sqlite3'); s.backup(d); d.close()"
+docker compose exec -T -u bridge bridge python -c "import sqlite3; s=sqlite3.connect('/state/usage.sqlite3'); d=sqlite3.connect('/state/usage-backup.sqlite3'); s.backup(d); d.close()"
 docker compose cp bridge:/state/usage-backup.sqlite3 ./usage.sqlite3
-docker compose exec -T bridge rm /state/usage-backup.sqlite3
+docker compose exec -T -u bridge bridge rm /state/usage-backup.sqlite3
 ```
+
+`-u bridge` matters: `docker compose exec` runs as root, and in the bridge container root has
+no right to write files owned by the bridge user (the container drops `DAC_OVERRIDE`).
 
 Restore vectors into an empty database with
 `docker compose exec -T pgvector psql -U bridge bridge < vectors.sql`. The restore was not

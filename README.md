@@ -57,10 +57,16 @@ tens of minutes to hours, and a batch can take up to 24 hours. It needs three ch
 
 ## Requirements
 
-- macOS with Docker Desktop. **This release was tested on macOS only.** On a Linux host, compose
-  file secrets keep the host file's owner and 0600 mode, and the containers may not be able to
-  read them; this is not tested.
-- [Ollama](https://ollama.com) with `bge-m3` (`ollama pull bge-m3`), reachable from Docker.
+- Docker with Compose v2.24 or later (`docker compose version`), either:
+  - macOS with Docker Desktop (Apple silicon), where full analyses were run by hand; or
+  - Linux, x86_64 or arm64, Docker Engine. CI brings the whole stack up on both
+    (`ubuntu-24.04` and `ubuntu-24.04-arm`) as an ordinary user with 0600 secret files, and runs
+    `scripts/preflight.sh`; no analysis is run there. Rootless Docker, user-namespace remapping
+    and SELinux hosts are not tested.
+- [Ollama](https://ollama.com) with `bge-m3`: on the host (`ollama pull bge-m3`; on a Mac it uses
+  the GPU), or the bundled container (`--profile ollama`, see
+  [Embeddings](docs/configuration.md#embeddings-ollama)). On Linux a host Ollama listening on
+  127.0.0.1 is not reachable from containers; use the container or see that section.
 - A Claude API key in a file. Put it at `~/.config/codekb-bridge/anthropic_api_key` (mode 0600),
   or point `BRIDGE_ANTHROPIC_KEY_PATH` in `.env` at your file. Do not export
   `ANTHROPIC_API_KEY`: the bridge refuses to start if it is set.
@@ -79,9 +85,15 @@ cp examples/codekb.env.example codekb.env
 # ~/.config/codekb-bridge/bridge_secret_access_key
 
 scripts/preflight.sh codekb.env                    # run before creating a space
-docker run -d --name codekb -p 127.0.0.1:8000:8000 --env-file codekb.env \
-  --add-host codekb-files.host.docker.internal:host-gateway codekb:v1.2.1
+docker compose --profile codekb up -d              # CodeKB on the same network, 127.0.0.1:8000
 ```
+
+CodeKB reaches the bridge and the storage by service name (`http://bridge:8787`,
+`http://storage:8333`). Upgrading from 0.2.0: run `docker compose up -d --build` (the bridge image
+must match `compose.yaml`) and add `bridge:8787` to `BRIDGE_ALLOWED_HOSTS` in `.env.bridge`
+(`scripts/analyze_zip.sh` uses the service names and stops with a message without it). An
+existing `codekb.env` using `host.docker.internal` keeps working on Docker Desktop. See the
+[CHANGELOG](CHANGELOG.md).
 
 Open http://127.0.0.1:8000 and create a space from a public Git URL on a host listed in
 `CODEKB_ALLOWED_GIT_HOSTS`.
@@ -120,8 +132,10 @@ CodeKB v1.2.1 skips files in languages it does not support, without an error, am
 Vue, SQL, Groovy and shell (the full list is `analysis.unsupported_languages` in CodeKB's
 `backend/src/core/default.yaml`). The space's statistics list them under `skipped_files`.
 
-`--add-host` is required: CodeKB addresses S3 buckets in the host name
-(`codekb-files.host.docker.internal`), and Docker does not resolve that name on its own.
+CodeKB addresses S3 buckets in the host name (`codekb-files.storage`). The storage service has
+that name as a network alias; if you change `CODEKB_S3_BUCKET`, rename the alias in
+`compose.yaml`. The scripts also pass `--add-host codekb-files.host.docker.internal:host-gateway`,
+so an env file using `host.docker.internal` works on Docker Desktop.
 
 ## Configuration
 
@@ -203,7 +217,12 @@ Run by hand, not in CI:
   timeout, cosine 0.999998 between the two hosts' vectors, and the bridge container refusing to
   start when the fallback reports a different model build. Not inside a full analysis.
 
-Not tested: Linux and Windows hosts, repositories much larger than the two above, Claude models
+- Linux: the stack check (`scripts/ci_stack_check.sh`: stack up, healthz, preflight, the
+  bridge running as uid 10001 with no capabilities, the storage refusing a wrong key) ran on
+  2026-12-18 in a local Linux arm64 Docker (docker-in-docker) as uid 1001, and runs in CI on
+  x86_64 and arm64. No analysis has been run on Linux.
+
+Not tested: a full analysis on Linux, Windows hosts, repositories much larger than the two above, Claude models
 other than `claude-haiku-5-5` in a full analysis, how CodeKB reacts when the bridge refuses a request at a
 spending limit mid-analysis, and restoring a backup.
 

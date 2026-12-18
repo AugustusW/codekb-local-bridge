@@ -20,8 +20,8 @@ Required settings have no default; the bridge refuses to start without them.
 | Variable | What it does | Default | Example |
 |---|---|---|---|
 | `BRIDGE_ACCESS_KEY_ID` | Access key ID CodeKB signs with. Must equal `AWS_ACCESS_KEY_ID` in `codekb.env`. Not secret on its own. | required | `CODEKBBRIDGELOCAL` |
-| `BRIDGE_SECRET_ACCESS_KEY_FILE` | File holding the matching secret. Set by `compose.yaml` to the mounted secret. | required (set by compose) | `/run/secrets/bridge_secret_access_key` |
-| `BRIDGE_ALLOWED_HOSTS` | Comma-separated `Host` header values the bridge answers. Anything else: 403. | required | `host.docker.internal:8787,127.0.0.1:8787` |
+| `BRIDGE_SECRET_ACCESS_KEY_FILE` | File holding the matching secret. Set by `compose.yaml` to the mounted secret. | required (set by compose) | `/run/bridge-secrets/bridge_secret_access_key` (the entrypoint's copy; see [security](security.md)) |
+| `BRIDGE_ALLOWED_HOSTS` | Comma-separated `Host` header values the bridge answers. Anything else: 403. | required | `bridge:8787,host.docker.internal:8787,127.0.0.1:8787` |
 | `BRIDGE_DATABASE_URL` | pgvector connection (password from `PGPASSFILE`). Set by `compose.yaml`. | required (set by compose) | `postgresql://bridge@pgvector:5432/bridge` |
 | `BRIDGE_USAGE_DB` | SQLite usage ledger path. Set by `compose.yaml` to the `bridge_state` volume. | `/state/usage.sqlite3` | |
 | `BRIDGE_VECTOR_BUCKET` | The one S3 Vectors bucket name served. Must equal `CODEKB_S3_VECTORS_BUCKET`. Other names: 404. | required | `codekb-vectors` |
@@ -33,7 +33,7 @@ Required settings have no default; the bridge refuses to start without them.
 | `BRIDGE_EMBED_DIMENSION` | Vector size. Must equal the model's output and CodeKB's index dimension (1024 in CodeKB v1.2.1). | `1024` | |
 | `BRIDGE_EMBED_MODEL_IDS` | Bedrock model IDs that are treated as embedding requests. | `amazon.titan-embed-text-v2:0` | |
 | `BRIDGE_LLM_BACKEND` | Model backend: `anthropic` (the Claude API), `batch` (Claude Message Batches, half price, slow; see [Batch backend](#batch-backend)) or `bedrock` (forwards to Amazon Bedrock; see [Bedrock backend](#bedrock-backend)). | `anthropic` | |
-| `BRIDGE_ANTHROPIC_KEY_FILE` | File holding the Claude API key. Required with the `anthropic` and `batch` backends. Set by `compose.yaml` to the mounted secret. | required for `anthropic` and `batch` (set by compose) | `/run/secrets/anthropic_api_key` |
+| `BRIDGE_ANTHROPIC_KEY_FILE` | File holding the Claude API key. Required with the `anthropic` and `batch` backends. Set by `compose.yaml` to the mounted secret. | required for `anthropic` and `batch` (set by compose) | `/run/bridge-secrets/anthropic_api_key` |
 | `ANTHROPIC_API_KEY` | **Must not be set.** The bridge refuses to start if it is, so the key never shows in `docker inspect` or process listings. | | |
 | `BRIDGE_MODEL_MAP` | JSON object: CodeKB model ID → Anthropic model. Every model ID CodeKB sends must be listed; others get 400. | required | `{"us.anthropic.claude-opus-4-6-v1":"claude-haiku-5-5"}` |
 | `BRIDGE_STRIP_FIELDS` | Comma-separated request fields removed before forwarding. Empty for CodeKB v1.2.1 (every field it sends is accepted by the Claude API). | empty | |
@@ -55,9 +55,9 @@ and forwards it to Amazon Bedrock unchanged.
 | `BRIDGE_BEDROCK_REGION` | AWS region the requests are signed for. | required | `us-west-2` |
 | `BRIDGE_BEDROCK_ENDPOINT_URL` | Bedrock runtime endpoint. Set it for a VPC endpoint, or for the China, GovCloud or FIPS endpoints. Must be https, unless the host is `127.0.0.1`, `localhost` or `::1`. No credentials, query or fragment. | `https://bedrock-runtime.<region>.amazonaws.com` | |
 | `BRIDGE_BEDROCK_ACCESS_KEY_ID` | IAM access key ID. Use with `BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE`. | either this pair or a bearer token | |
-| `BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE` | File holding the IAM secret access key. | | `/run/secrets/bedrock_secret_access_key` |
+| `BRIDGE_BEDROCK_SECRET_ACCESS_KEY_FILE` | File holding the IAM secret access key. | | `/run/bridge-secrets/bedrock_credential` |
 | `BRIDGE_BEDROCK_SESSION_TOKEN_FILE` | File holding a session token, for temporary credentials. | unset | |
-| `BRIDGE_BEDROCK_BEARER_TOKEN_FILE` | File holding an Amazon Bedrock API key, sent as `Authorization: Bearer`. Use instead of the IAM pair. | either this or the IAM pair | `/run/secrets/bedrock_bearer_token` |
+| `BRIDGE_BEDROCK_BEARER_TOKEN_FILE` | File holding an Amazon Bedrock API key, sent as `Authorization: Bearer`. Use instead of the IAM pair. | either this or the IAM pair | `/run/bridge-secrets/bedrock_credential` |
 | `BRIDGE_BEDROCK_READ_TIMEOUT` | Seconds to wait for one Bedrock response. Keep it at or above `CODEKB_BEDROCK_READ_TIMEOUT`. | `1800` | |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK` | **Must not be set** with the `bedrock` backend. The bridge refuses to start if any is set, so credentials never show in `docker inspect`. They are ignored with the `anthropic` backend. | | |
 
@@ -156,6 +156,42 @@ batch did exist, that request is billed twice (`batch.create_unknown` counts the
 Requests with `stream`, `speed` or `fallbacks` are refused with a 400, since the Batches API does
 not accept them.
 
+## Embeddings (Ollama)
+
+The bridge needs an Ollama endpoint serving `bge-m3` at start-up (it checks the model and the
+dimension and refuses to start otherwise). Two ways:
+
+- **Ollama on the host** (the example default, `http://host.docker.internal:11434`). On a Mac
+  this uses the GPU. Docker Desktop forwards `host.docker.internal` to the host. On Linux,
+  `host.docker.internal:host-gateway` is the docker0 gateway (usually 172.17.0.1), and an Ollama
+  listening on 127.0.0.1 is not reachable from there. Making it listen on that address
+  (`OLLAMA_HOST=172.17.0.1:11434`) works, but every container, and anything else that can
+  reach that address, can then use it; check your firewall before you do that.
+- **The Ollama container** (`--profile ollama`): on the compose network, no published port, models
+  in the `ollama_data` volume. Set `BRIDGE_EMBED_PRIMARY_URL=http://ollama:11434` and start it
+  before the bridge, so the model is there when the bridge checks it:
+
+  ```sh
+  docker compose --profile ollama up -d ollama
+  docker compose --profile ollama exec ollama ollama pull bge-m3
+  docker compose up -d --build
+  ```
+
+  It runs on the CPU unless you give the container a GPU. The first embedding loads the model
+  and can take longer than `BRIDGE_EMBED_PRIMARY_TIMEOUT` (15 s); raise it if start-up fails.
+
+## How CodeKB reaches the stack
+
+By default CodeKB runs on the compose network, as `docker compose --profile codekb up -d` or
+through the scripts (`preflight.sh`, `analyze_zip.sh`, `e2e.sh`), which join that network. They
+find it by its compose labels; set `BRIDGE_NETWORK` to use another. CodeKB then uses
+`http://bridge:8787` and `http://storage:8333`, which works on Linux and macOS.
+
+On Docker Desktop, a CodeKB container started by hand outside that network can still use
+`http://host.docker.internal:8787` / `:8333`, with `host.docker.internal:8787` in
+`BRIDGE_ALLOWED_HOSTS` and `--add-host <bucket>.host.docker.internal:host-gateway`. On Linux
+this does not work, because the published ports are bound to 127.0.0.1.
+
 ## Compose settings (`.env` next to `compose.yaml`)
 
 | Variable | What it does | Default |
@@ -203,7 +239,7 @@ for the bundled stack.
 |---|---|---|
 | `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` | Sends model calls and embeddings to the bridge. | Calls go to real AWS Bedrock: they fail with the fake key, or are billed there if real AWS credentials are present. |
 | `AWS_ENDPOINT_URL_S3VECTORS` | Sends vector reads and writes to the bridge. | Vector writes go to real AWS. CodeKB writes vectors only after summarising, so the model tokens are already spent when this fails. `scripts/preflight.sh` catches it first. |
-| `AWS_ENDPOINT_URL_S3` | Sends file storage to the bundled SeaweedFS (not through the bridge). CodeKB puts the bucket in the host name, so CodeKB must also be started with `--add-host <bucket>.host.docker.internal:host-gateway`. | Files go to real AWS S3, or fail to connect without the `--add-host`. |
+| `AWS_ENDPOINT_URL_S3` | Sends file storage to the bundled SeaweedFS (not through the bridge), `http://storage:8333`. CodeKB puts the bucket in the host name (`codekb-files.storage`); the storage service has that name as a network alias in `compose.yaml`. | Files go to real AWS S3. With another `CODEKB_S3_BUCKET` and the alias not renamed, file storage fails to connect. |
 | `AWS_ACCESS_KEY_ID` | The key ID CodeKB signs every request with. | Must equal `BRIDGE_ACCESS_KEY_ID` and the SeaweedFS identity, or every call gets 403. |
 | `AWS_SECRET_ACCESS_KEY` | The matching secret (`BRIDGE_SECRETS_DIR/bridge_secret_access_key`). | Same as above. |
 | `AWS_REGION` | A region for clients that need one. | None locally; keep `us-east-1`. |

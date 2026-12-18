@@ -2,6 +2,10 @@
 # Every published port is bound to 127.0.0.1. Secrets are files outside this repository
 # (BRIDGE_SECRETS_DIR, default ~/.config/codekb-bridge); create them with scripts/init_storage.sh.
 # Nothing restarts on its own (restart: "no"): stop everything with `docker compose stop`.
+# Optional services: `--profile codekb` (CodeKB itself, on the same network) and
+# `--profile ollama` (an Ollama container for embeddings, for hosts without one).
+# Containers reach each other by service name (bridge:8787, storage:8333, ollama:11434).
+# After an upgrade run `docker compose up -d --build`: the bridge image must match this file.
 
 name: codekb-bridge
 
@@ -9,20 +13,30 @@ services:
   bridge:
     build: .
     image: codekb-local-bridge:dev
+    pull_policy: build
     restart: "no"
     env_file:
       - path: .env.bridge
         required: true
     environment:
-      BRIDGE_SECRET_ACCESS_KEY_FILE: /run/secrets/bridge_secret_access_key
-      BRIDGE_ANTHROPIC_KEY_FILE: /run/secrets/anthropic_api_key
+      # Copies made by the entrypoint (bridge/entrypoint.sh), readable by the bridge user only.
+      BRIDGE_SECRET_ACCESS_KEY_FILE: /run/bridge-secrets/bridge_secret_access_key
+      BRIDGE_ANTHROPIC_KEY_FILE: /run/bridge-secrets/anthropic_api_key
       BRIDGE_DATABASE_URL: postgresql://bridge@pgvector:5432/bridge
-      PGPASSFILE: /run/secrets/pgpass
+      PGPASSFILE: /run/bridge-secrets/pgpass
       BRIDGE_USAGE_DB: /state/usage.sqlite3
     secrets:
       - bridge_secret_access_key
       - anthropic_api_key
       - pgpass
+    # Root only to copy the secrets (CHOWN, FOWNER, DAC_READ_SEARCH), then drops to uid 10001
+    # (SETUID, SETGID); after that it holds no capabilities.
+    tmpfs:
+      - /run/bridge-secrets:mode=0711
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_READ_SEARCH, FOWNER, SETUID, SETGID]
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "127.0.0.1:${BRIDGE_PORT:-8787}:8787"
     volumes:
@@ -68,9 +82,14 @@ services:
   storage:
     image: chrislusf/seaweedfs:4.58
     restart: "no"
-    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/run/secrets/seaweedfs_s3_config", "-s3.domainName=host.docker.internal,storage"]
+    # The image's entrypoint drops to the seaweed user (uid 1000) before reading -s3.config, so
+    # first copy the secret into a tmpfs that user can read. $$@ is "$@" after interpolation.
+    entrypoint: ["/bin/sh", "-c", "install -m 0400 -o seaweed -g seaweed /run/secrets/seaweedfs_s3_config /run/storage-secrets/s3.json && exec /entrypoint.sh \"$$@\"", "--"]
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/run/storage-secrets/s3.json", "-s3.domainName=host.docker.internal,storage"]
     secrets:
       - seaweedfs_s3_config
+    tmpfs:
+      - /run/storage-secrets:mode=0711
     ports:
       - "127.0.0.1:${STORAGE_PORT:-8333}:8333"
     volumes:
@@ -79,6 +98,37 @@ services:
       front:
         aliases:
           - codekb-files.storage
+
+  # CodeKB on the same network: reaches http://bridge:8787 and http://storage:8333.
+  # `docker compose --profile codekb up -d`; needs codekb.env next to this file.
+  codekb:
+    image: codekb:v1.2.1
+    pull_policy: never   # built by scripts/fetch_codekb.sh; not on any registry
+    profiles: ["codekb"]
+    restart: "no"
+    env_file:
+      - path: codekb.env
+        required: true
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - front
+    depends_on:
+      bridge:
+        condition: service_healthy
+
+  # Embeddings without an Ollama on the host (Linux, or no GPU to use). No published port.
+  # Set BRIDGE_EMBED_PRIMARY_URL=http://ollama:11434, start this first and pull the model:
+  #   docker compose --profile ollama up -d ollama
+  #   docker compose --profile ollama exec ollama ollama pull bge-m3
+  ollama:
+    image: ollama/ollama:0.40.24
+    profiles: ["ollama"]
+    restart: "no"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - front
 
 networks:
   front: {}
@@ -89,6 +139,7 @@ volumes:
   bridge_state: {}
   pgvector_data: {}
   storage_data: {}
+  ollama_data: {}
 
 secrets:
   bridge_secret_access_key:

@@ -5,9 +5,11 @@
     zip_upload.py start API SPACE_ID NAME              starts analysis of an uploaded zip
 
 `upload` asks CodeKB for a presigned PUT URL, uploads the zip and, unless --no-start,
-starts the analysis. The presigned URL names the bucket's virtual host on
-host.docker.internal, which resolves only inside containers, so the PUT connects to
-127.0.0.1 on the URL's port and sends the signed Host header unchanged.
+starts the analysis. The presigned URL names the bucket's virtual host
+(codekb-files.storage, or codekb-files.host.docker.internal), which resolves only inside
+containers, so the PUT connects to 127.0.0.1 and sends the signed Host header unchanged. The
+port is CODEKB_UPLOAD_PORT (the published storage port; analyze_zip.sh sets it), else the
+URL's port.
 
 Standard library only: it runs from the bridge's virtualenv or any Python 3.10+.
 """
@@ -69,7 +71,7 @@ def request_upload_url(send: Send, api: str, name: str) -> tuple[str, str]:
 
 def put_zip(send: Send, upload_url: str, data: bytes) -> None:
     u = urllib.parse.urlsplit(upload_url)
-    port = u.port or (443 if u.scheme == "https" else 80)
+    port = os.environ.get("CODEKB_UPLOAD_PORT") or u.port or (443 if u.scheme == "https" else 80)
     local = urllib.parse.urlunsplit((u.scheme, f"127.0.0.1:{port}", u.path, u.query, ""))
     headers = {"Host": u.netloc, "Content-Type": "application/zip"}
     status, body = send("PUT", local, headers, data)

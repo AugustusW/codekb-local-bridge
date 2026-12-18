@@ -20,9 +20,18 @@ if [ "$actual" != "$COMMIT" ]; then
   exit 1
 fi
 
+# CodeKB's Dockerfile defaults to BASE_PLATFORM=linux/amd64, which fails on an arm64 host
+# without emulation ("exec format error"). Build for this host's CPU; CODEKB_PLATFORM overrides.
+case "$(uname -m)" in
+  aarch64|arm64) HOST_PLATFORM=linux/arm64 ;;
+  *)             HOST_PLATFORM=linux/amd64 ;;
+esac
+PLATFORM="${CODEKB_PLATFORM:-$HOST_PLATFORM}"
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
+
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
-  docker build --quiet -t "$IMAGE" "$DEST" >/dev/null
-  echo "image: $IMAGE $(docker image inspect --format '{{.Id}}' "$IMAGE")"
+  docker build --quiet --build-arg BASE_PLATFORM="$PLATFORM" -t "$IMAGE" "$DEST" >/dev/null
+  echo "image: $IMAGE ($PLATFORM) $(docker image inspect --format '{{.Id}}' "$IMAGE")"
 fi
-echo "dockerfile_sha256: $(shasum -a 256 "$DEST/Dockerfile" | cut -d' ' -f1)"
+echo "dockerfile_sha256: $(sha256 "$DEST/Dockerfile" | cut -d' ' -f1)"
 echo "clone: $DEST ($actual)"

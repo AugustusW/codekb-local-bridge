@@ -65,7 +65,10 @@ if ! bash scripts/preflight.sh "$ENV_FILE" 2>&1 | tee -a "$OUT/run.log"; then
 fi
 "$PY" scripts/e2e_probe.py stats > "$OUT/stats_before.json"
 
-docker run -d --name "$CONTAINER" -p 127.0.0.1:8000:8000 --env-file "$ENV_FILE" \
+# shellcheck source=compose_network.sh
+. scripts/compose_network.sh
+NETWORK="$(compose_front_network)" || exit 1
+docker run -d --name "$CONTAINER" -p 127.0.0.1:8000:8000 --env-file "$ENV_FILE" --network "$NETWORK" \
   --add-host "$BUCKET.host.docker.internal:host-gateway" "$IMAGE" >/dev/null
 HEALTHY=no
 for _ in $(seq 150); do
@@ -76,6 +79,9 @@ done
 log "codekb health: $HEALTHY"
 [ "$HEALTHY" = yes ] || { docker logs "$CONTAINER" > "$OUT/codekb.log" 2>&1 || true; exit 1; }
 
+# The presigned URL names the storage's container port; upload to the port published on 127.0.0.1.
+CODEKB_UPLOAD_PORT="$(docker compose port storage 8333 | sed 's/.*://')"
+export CODEKB_UPLOAD_PORT
 UPLOAD_ARGS=(upload "$API" "$ZIP" "$NAME")
 [ -z "$NO_START" ] || UPLOAD_ARGS+=(--no-start)
 if ! "$PY" scripts/zip_upload.py "${UPLOAD_ARGS[@]}" > "$OUT/space_id" 2> >(tee -a "$OUT/run.log" >&2); then

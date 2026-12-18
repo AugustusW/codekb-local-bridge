@@ -15,6 +15,7 @@ markers = [
     "db: needs PostgreSQL with pgvector (started by the test fixture via docker)",
     "codekb: needs the pinned CodeKB clone (scripts/fetch_codekb.sh)",
     "e2e: end-to-end run against a real CodeKB container",
+    "docker: builds and runs the bridge image (needs docker)",
 ]
 
 [tool.ruff]

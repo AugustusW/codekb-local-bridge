@@ -1,0 +1,60 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      pgvector:
+        image: pgvector/pgvector:0.8.2-pg17
+        env:
+          POSTGRES_USER: bridge
+          POSTGRES_PASSWORD: bridge-ci
+          POSTGRES_DB: bridge
+        ports:
+          - 127.0.0.1:5432:5432
+    env:
+      # Contract tests marked `db` use this instead of starting their own container.
+      BRIDGE_TEST_DATABASE_URL: postgresql://bridge:bridge-ci@127.0.0.1:5432/bridge
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      # Includes the `docker` tests: they build the bridge image and run its entrypoint with
+      # compose's capability set on a Linux host.
+      - run: pytest -q -m "not codekb and not e2e"
+
+  # The whole stack on Linux, as the runner user (uid 1001, like most Linux desktops): secret
+  # files at mode 0600, CodeKB built for the runner's CPU, containers reaching each other by
+  # service name. No Claude call is made.
+  stack:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - run: id && docker version --format '{{.Server.Version}}' && docker compose version
+      - run: scripts/ci_stack_check.sh
+      - if: always()
+        run: df -h / && docker system df
