@@ -29,7 +29,7 @@ def _run(tmp_path: Path, machine: str, **extra_env: str) -> tuple[str, str]:
     _stub(bin_dir, "docker", f'echo "$@" >> "{log}"; echo sha256:fake')
     _stub(bin_dir, "sha256sum", 'echo "stubbed-sha256sum  $1"')
     clone = tmp_path / "clone"
-    (clone / ".git").mkdir(parents=True)
+    (clone / ".git").mkdir(parents=True, exist_ok=True)
     (clone / "Dockerfile").write_text("FROM scratch\n")
     env = {
         **os.environ,
@@ -54,6 +54,17 @@ def _run(tmp_path: Path, machine: str, **extra_env: str) -> tuple[str, str]:
 def test_build_targets_the_host_cpu(tmp_path, machine, platform):
     build, _ = _run(tmp_path, machine)
     assert f"--build-arg BASE_PLATFORM={platform}" in build
+
+
+def test_the_source_is_readable_for_the_image_whatever_the_umask(tmp_path):
+    """CodeKB's image copies the clone and runs as another user; a clone under umask 077 broke it."""
+    source = tmp_path / "clone" / "src" / "main.py"
+    source.parent.mkdir(parents=True)
+    source.touch(mode=0o600)
+    source.parent.chmod(0o700)
+    _run(tmp_path, "aarch64")
+    assert source.stat().st_mode & 0o777 == 0o644
+    assert source.parent.stat().st_mode & 0o777 == 0o755
 
 
 def test_platform_can_be_overridden(tmp_path):

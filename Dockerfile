@@ -7,6 +7,8 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY bridge ./bridge
+# COPY keeps the modes of the checkout, which under umask 077 the bridge user could not read.
+RUN chmod -R go+rX /app/bridge
 COPY bridge/entrypoint.sh /usr/local/bin/bridge-entrypoint
 
 RUN useradd --system --uid 10001 --home-dir /nonexistent bridge \

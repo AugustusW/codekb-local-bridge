@@ -42,7 +42,7 @@ Required settings have no default; the bridge refuses to start without them.
 | `BRIDGE_TOTAL_TOKEN_LIMIT` | Tokens over the ledger's lifetime. `0` = no total limit. | `0` | `10000000` |
 | `BRIDGE_MAX_CONCURRENCY` | Model requests in flight at once. Requests beyond it wait. | `8` | `2` |
 | `BRIDGE_CONVERSE_CONCURRENCY` | Chat and overview requests in flight at once. Separate from `BRIDGE_MAX_CONCURRENCY`, so a running analysis or batch cannot block chat. Requests beyond it wait. | `4` | `4` |
-| `BRIDGE_CONVERSE_CACHE` | `on` or `off`. Adds Claude prompt caching to chat requests that use tools, which send the whole conversation again on every step. Cached tokens cost less but count in full towards the token limits. | `on` | `off` |
+| `BRIDGE_CONVERSE_CACHE` | `on` or `off`. Adds Claude prompt caching to chat requests that use tools, which send the whole conversation again on every step. Not for the `bedrock` backend, which has `BRIDGE_BEDROCK_CONVERSE_CACHE`. Cached tokens cost less but count in full towards the token limits. | `on` | `off` |
 | `BRIDGE_REDACTION` | Secret redaction before prompts leave the machine. `off` disables it. | `on` | |
 
 ## Choosing the model
@@ -168,6 +168,7 @@ docker compose -f compose.yaml -f compose.bedrock.yaml up -d
 | `BRIDGE_BEDROCK_BEARER_TOKEN_FILE` | File holding an Amazon Bedrock API key, sent as `Authorization: Bearer`. Use instead of the IAM pair. | either this or the IAM pair | `/run/bridge-secrets/bedrock_credential` |
 | `BRIDGE_BEDROCK_READ_TIMEOUT` | Seconds to wait for one Bedrock response. Keep it at or above `CODEKB_BEDROCK_READ_TIMEOUT`. | `1800` | |
 | `BRIDGE_BEDROCK_REQUESTS_PER_MINUTE` | Spaces out Claude requests, analyses and chat together: `10` lets one through every 6 seconds and the others wait. `0` turns it off. See [Low request quotas](#low-request-quotas). | `0` | `9` |
+| `BRIDGE_BEDROCK_CONVERSE_CACHE` | `on` or `off`. Adds prompt cache points to chat and overview requests, which send the whole conversation again on every step. CodeKB sets none itself, so without it every step is charged in full. Cached tokens cost less but count in full towards the token limits. Off by default because it changes the request. The model must support caching with tools, as Claude Sonnet 4.6 does. | `off` | `on` |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK` | **Must not be set** with the `bedrock` backend. The bridge refuses to start if any is set, so credentials never show in `docker inspect`. They are ignored with the `anthropic` backend. | | |
 
 With this backend, the right-hand side of `BRIDGE_MODEL_MAP` is a Bedrock inference profile ID or
@@ -179,7 +180,8 @@ What the bridge does with each Claude request on this backend:
 - The same checks as the `anthropic` backend: signature, model allowlist, `max_tokens` cap,
   token limits. A request that repeats a JSON key is refused (400), so the `max_tokens` that was
   checked is the one Bedrock reads.
-- The body is forwarded **byte for byte**, including `anthropic_version`. `BRIDGE_REDACTION` and
+- The body is forwarded **byte for byte**, including `anthropic_version`; the only exception is
+  `BRIDGE_BEDROCK_CONVERSE_CACHE=on`, which writes the JSON anew with the cache points added. `BRIDGE_REDACTION` and
   `BRIDGE_STRIP_FIELDS` do not apply; the bridge logs this once at startup.
 - Copied request headers: `Content-Type`, `Accept` and the `X-Amzn-Bedrock-*` headers of
   `InvokeModel` (guardrail ID and version, trace, latency, service tier, request metadata).
@@ -390,7 +392,7 @@ translates to the Claude Messages API.
 
 - **They always answer directly.** With `BRIDGE_LLM_BACKEND=batch` they go to the Claude API at
   full price; only analyses use batches. With `bedrock` they are forwarded to Amazon Bedrock
-  unchanged; CodeKB's own chat and overviews were not run that way.
+  unchanged, unless `BRIDGE_BEDROCK_CONVERSE_CACHE` is on.
 - **They have their own slots** (`BRIDGE_CONVERSE_CONCURRENCY`), and share the token limits with
   everything else.
 - **One question is several requests.** The agent looks things up step by step and sends the

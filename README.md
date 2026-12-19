@@ -24,13 +24,13 @@ search; agent chat and overviews (an overview of a large project may fail).
 **Does not work:** CodeKB's user login, which supports only Amazon Cognito and is switched off.
 
 **Not tested:** a full analysis on Linux, Windows hosts, large repositories, and private repositories on
-other Git servers (upload a zip instead). What was run, and how: [docs/testing.md](docs/testing.md).
+other Git servers (upload a zip instead). What was run, and what was not tested: [docs/testing.md](docs/testing.md).
 
 | Model backend | Where Claude requests go |
 |---|---|
 | `anthropic` (default) | The Claude API, after secret redaction |
 | [`batch`](docs/configuration.md#batch-backend) | Claude Message Batches, after secret redaction: half price, but an analysis can take hours |
-| [`bedrock`](docs/configuration.md#bedrock-backend) | Amazon Bedrock with your AWS credentials, **not redacted**; its guardrails are not tested |
+| [`bedrock`](docs/configuration.md#bedrock-backend) | Amazon Bedrock with your AWS credentials, **not redacted** |
 
 ## Requirements
 

@@ -237,6 +237,44 @@ def add_auto_cache(payload: dict) -> dict:
     return {**payload, "cache_control": {"type": "ephemeral"}}
 
 
+def _takes_cache_point(block: object) -> bool:
+    """Blocks a cache point may follow. After others, such as an empty text, Bedrock could refuse it."""
+    if not isinstance(block, dict):
+        return False
+    text = block.get("text")
+    return "toolResult" in block or (isinstance(text, str) and bool(text.strip()))
+
+
+def add_cache_points(body: dict) -> dict | None:
+    """The same for a Converse request that goes to Amazon Bedrock, which has no automatic
+    breakpoint. A copy with a cache point after each of the last two user messages: the earlier
+    one reads what the previous step wrote, however many tool calls came since (Claude looks back
+    only about 20 blocks), the last one writes for the next step. None: send it as it is."""
+    tools, system, messages = body.get("toolConfig"), body.get("system") or [], body.get("messages")
+    tools = tools.get("tools") if isinstance(tools, dict) else None
+    if not tools or not all(isinstance(v, list) for v in (tools, system, messages)):
+        return None
+    if not all(isinstance(m, dict) and isinstance(m.get("content"), list) for m in messages):
+        return None
+    blocks = [*tools, *system, *(block for m in messages for block in m["content"])]
+    if any(isinstance(b, dict) and "cachePoint" in b for b in blocks):
+        return None
+    last = [
+        i
+        for i, m in enumerate(messages)
+        if m.get("role") == "user" and m["content"] and _takes_cache_point(m["content"][-1])
+    ][-2:]
+    if not last:
+        return None
+    point = {"cachePoint": {"type": "default"}}
+    return {
+        **body,
+        "messages": [
+            {**m, "content": [*m["content"], point]} if i in last else m for i, m in enumerate(messages)
+        ],
+    }
+
+
 STOP_REASONS = {
     "end_turn": "end_turn",
     "tool_use": "tool_use",

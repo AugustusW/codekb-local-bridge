@@ -1,8 +1,9 @@
 """Amazon Bedrock backend: re-sign CodeKB's InvokeModel or Converse request and forward it
 unchanged.
 
-The body goes out byte for byte as CodeKB sent it (anthropic_version, guardrail fields and
-all); only an allowlist of Bedrock request headers is copied. Requests are signed with SigV4
+The body goes out byte for byte as the route hands it over, which is as CodeKB sent it
+(anthropic_version, guardrail fields and all) unless BRIDGE_BEDROCK_CONVERSE_CACHE added cache
+points; only an allowlist of Bedrock request headers is copied. Requests are signed with SigV4
 (service "bedrock") or sent with a Bedrock API key as a bearer token. No retries: CodeKB
 retries, and two retry layers would multiply attempts.
 """

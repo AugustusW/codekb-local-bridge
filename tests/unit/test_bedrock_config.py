@@ -198,3 +198,12 @@ def test_bad_requests_per_minute_rejected(bedrock_env, value):
     bedrock_env["BRIDGE_BEDROCK_REQUESTS_PER_MINUTE"] = value
     with pytest.raises(ConfigError, match="BRIDGE_BEDROCK_REQUESTS_PER_MINUTE"):
         load_settings(bedrock_env)
+
+
+def test_converse_cache_is_off_by_default_and_read(bedrock_env):
+    assert load_settings(bedrock_env).bedrock_converse_cache is False
+    bedrock_env["BRIDGE_BEDROCK_CONVERSE_CACHE"] = "on"
+    assert load_settings(bedrock_env).bedrock_converse_cache is True
+    bedrock_env["BRIDGE_BEDROCK_CONVERSE_CACHE"] = "maybe"
+    with pytest.raises(ConfigError, match="BRIDGE_BEDROCK_CONVERSE_CACHE"):
+        load_settings(bedrock_env)

@@ -30,6 +30,8 @@ PLATFORM="${CODEKB_PLATFORM:-$HOST_PLATFORM}"
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi; }
 
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
+  # The image copies these files and runs as another user; a clone under umask 077 is unreadable to it.
+  chmod -R go+rX "$DEST"
   docker build --quiet --build-arg BASE_PLATFORM="$PLATFORM" -t "$IMAGE" "$DEST" >/dev/null
   echo "image: $IMAGE ($PLATFORM) $(docker image inspect --format '{{.Id}}' "$IMAGE")"
 fi

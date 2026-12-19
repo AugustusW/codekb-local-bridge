@@ -37,8 +37,9 @@ data flow and the safeguards; the points below are by design, not defects.
   bridge deletes each batch after reading it by default; a batch it gave up on or lost to a
   restart stays up to 29 days. Batches are not covered by zero data retention.
 - **With the `bedrock` backend your code is sent to Amazon Bedrock without redaction.** The bridge
-  forwards the body unchanged and relies on CodeKB's Bedrock guardrail, which the example
-  `codekb.env` turns off. Forwarding a guardrail was not tested against real AWS.
+  forwards your code as it is and relies on CodeKB's Bedrock guardrail, which the example
+  `codekb.env` turns off. Even when it is on, the guardrail does not see code that chat and overviews read: see
+  [docs/security.md](docs/security.md).
 - **Redaction covers known formats only.** The bridge replaces the token formats listed in
   `bridge/redaction.py` and private key blocks before a prompt leaves the machine. A secret in a
   format it does not list, a password in a plain variable, or personal data is not caught.

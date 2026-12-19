@@ -56,6 +56,7 @@ class Settings:
     bedrock_bearer_token: str | None = None
     bedrock_read_timeout: float = 1800.0
     bedrock_requests_per_minute: int = 0  # 0: no limit
+    bedrock_converse_cache: bool = False
     converse_concurrency: int = 4
     converse_cache: bool = True
     batch_window_seconds: float = 5.0
@@ -257,6 +258,7 @@ def _bedrock_settings(env: Mapping[str, str]) -> dict:
         "bedrock_bearer_token": bearer,
         "bedrock_read_timeout": _float(env, "BRIDGE_BEDROCK_READ_TIMEOUT", 1800.0),
         "bedrock_requests_per_minute": _int(env, "BRIDGE_BEDROCK_REQUESTS_PER_MINUTE", 0),
+        "bedrock_converse_cache": _on_off(env, "BRIDGE_BEDROCK_CONVERSE_CACHE", False),
     }
 
 

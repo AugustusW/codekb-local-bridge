@@ -270,6 +270,12 @@ def test_bedrock_override_keeps_loopback_ports_and_no_restart(tmp_path):
         assert svc.get("restart") == "no", name
 
 
+def test_image_is_readable_whatever_the_umask_of_the_checkout():
+    """COPY keeps file modes: after a clone under umask 077 the bridge user could not read /app."""
+    lines = (ROOT / "Dockerfile").read_text().splitlines()
+    assert lines.index("RUN chmod -R go+rX /app/bridge") > lines.index("COPY bridge ./bridge")
+
+
 def test_shutdown_is_shorter_than_dockers_patience():
     """Docker kills the container 10 s after SIGTERM; settling the cut answers takes up to 5 s."""
     text = (ROOT / "Dockerfile").read_text()

@@ -9,6 +9,7 @@ reservation and the upstream connection, and gives all three back in finish(), e
 """
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -28,6 +29,7 @@ from .bedrock_routes import (
 from .converse import (
     StreamTranslator,
     add_auto_cache,
+    add_cache_points,
     converse_max_tokens,
     converse_usage_tokens,
     to_converse_response,
@@ -271,8 +273,8 @@ async def wait_for_runs(state, timeout: float) -> None:
 
 
 class ForwardRun(ConverseRun):
-    """The same life cycle for the bedrock backend: the request and the answer pass unchanged,
-    and only the token usage is read along the way."""
+    """The same life cycle for the bedrock backend: the request (but for cache points, if they are
+    switched on) and the answer pass unchanged, and only the token usage is read along the way."""
 
     def __init__(self, state, model_id: str, target: str, max_tokens: int, raw: bytes, headers):
         super().__init__(state, model_id, target, {"max_tokens": max_tokens}, len(raw))
@@ -435,7 +437,14 @@ def register_converse_routes(app: FastAPI) -> None:
             check_max_tokens({"max_tokens": max_tokens}, settings)
             if not body.get("guardrailConfig"):
                 state.counters["bedrock.converse.forward_no_guardrail"] += 1
-            return ForwardRun(state, model_id, target, max_tokens, raw, request.headers)
+            run = ForwardRun(state, model_id, target, max_tokens, raw, request.headers)
+            if settings.bedrock_converse_cache and (cached := add_cache_points(body)) is not None:
+                try:
+                    run.raw = json.dumps(cached, allow_nan=False).encode()
+                    state.counters["bedrock.converse.cache_points"] += 1
+                except ValueError:
+                    pass  # a number too large for a float (1e400): send the original bytes
+            return run
         body = parse_body(raw)
         translated = to_messages_request(body)
         check_max_tokens({"max_tokens": converse_max_tokens(body)}, settings)

@@ -393,8 +393,6 @@ async def test_startup_warns_redaction_inactive_for_bedrock(base_env, tmp_path, 
         settings, Store(), UsageLedger(str(tmp_path / "w.db")), Embedder(), make_backend(FakeBedrock())
     )
     warnings = [
-        r.getMessage()
-        for r in caplog.records
-        if "bedrock backend sends request bodies unchanged" in r.getMessage()
+        r.getMessage() for r in caplog.records if "bedrock backend sends your code as it is" in r.getMessage()
     ]
     assert len(warnings) == 1

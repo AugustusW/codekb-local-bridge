@@ -55,7 +55,7 @@ async def startup_checks(settings, store, ledger, embedder, llm) -> None:
     await step("model backend credentials", llm.check)
     if settings.llm_backend == "bedrock":
         logger.warning(
-            "bedrock backend sends request bodies unchanged: bridge redaction and BRIDGE_STRIP_FIELDS "
+            "bedrock backend sends your code as it is: bridge redaction and BRIDGE_STRIP_FIELDS "
             "do not apply; enable CodeKB's Bedrock guardrail"
         )
     if settings.llm_backend == "batch":

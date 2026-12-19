@@ -66,7 +66,7 @@ server other than Gitea; upload a zip instead.
 
 ### Bedrock backend on real AWS
 
-Run on 2026-12-19 in `ap-southeast-2`, with one new AWS account. The automated tests use a local fake Bedrock
+Run on 2026-12-19 and 20 in `ap-southeast-2`, with one new AWS account. The automated tests use a local fake Bedrock
 and compare the bridge's signatures with those of the boto3 client.
 
 - A full analysis with CodeKB v1.2.1 and Claude Sonnet 4.6 (`au.anthropic.claude-sonnet-4-6`) of a private
@@ -78,9 +78,20 @@ and compare the bridge's signatures with those of the boto3 client.
   ledger matched the usage AWS reported. `Converse` also with Amazon Nova Micro.
 - Credentials: an IAM key pair, temporary credentials with a session token, and a short-term Bedrock API key.
 
-Not tested on real AWS: guardrails, CodeKB's own chat and overviews, prompt cache hits, starting the bridge with
-`compose.bedrock.yaml` (the same image was started with `docker run`), other regions, and the Claude 5 models,
-which this account could not use.
+- A stack started with `compose.bedrock.yaml`, with CodeKB and Claude Sonnet 4.6, on a made-up project of 12
+  functions with made-up secrets: analysis, chat with a follow-up question, and the four overview documents.
+- Guardrails, with the rules CodeKB's own setup creates: masked in the prompt for `InvokeModel`, `Converse` and
+  `ConverseStream`, but [not in tool results](security.md). No made-up secret ended up in a description or
+  document. Asked to spell out a key, Bedrock stopped the answer (`content_filtered`) and CodeKB showed an
+  empty one.
+- Prompt caching: a second request read what the first one wrote, for `Converse` and `InvokeModel`, and the
+  ledger matched.
+- The overview of the 828-function repository with `BRIDGE_BEDROCK_CONVERSE_CACHE=on` and a limit of 9 requests
+  per minute: 8 minutes, 19 requests, 2.3 million tokens, of which 2.0 million were read from the cache. At the
+  prices we assumed (3.30 USD per million input tokens, 16.50 output, 0.33 cache read, 4.13 cache write) that is
+  about 2.30 USD; the same tokens without the cache would be about 8.20 USD.
+
+Not tested on real AWS: other regions, and the Claude 5 models, which this account could not use.
 
 ## Compatibility
 

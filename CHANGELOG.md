@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.4 (2026-12-20)
+
+- New: `BRIDGE_BEDROCK_CONVERSE_CACHE=on` adds prompt caching to chat and overviews with the `bedrock` backend.
+  CodeKB sets none there, so every step paid for the whole conversation again. Off by default.
+- Fixed: after a clone under a strict umask (077) the bridge did not start (`PermissionError`), and neither did
+  a CodeKB image built by `scripts/fetch_codekb.sh`.
+- Documented: Bedrock guardrails do not check tool results, so code that chat and overviews read reaches the model
+  unmasked. `docs/security.md` has the details.
+- **Upgrading:** run `docker compose up -d --build bridge` with the compose files you use. No setting has to change.
+
 ## 0.4.3 (2026-12-20)
 
 - New: `BRIDGE_BEDROCK_REQUESTS_PER_MINUTE` spaces out requests to Amazon Bedrock, for accounts with a low

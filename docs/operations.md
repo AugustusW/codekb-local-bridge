@@ -109,6 +109,7 @@ With `BRIDGE_LLM_BACKEND=bedrock`:
 |---|---|---|
 | `bedrock.invoke.forward` | Successful forwards | |
 | `bedrock.invoke.forward_error.<status>` | Bedrock answered with this HTTP status | 403: the credential or its IAM policy; 400 naming the model: use an inference profile ID in `BRIDGE_MODEL_MAP`; 429: Bedrock quota, see [Low request quotas](configuration.md#low-request-quotas) |
+| `bedrock.converse.cache_points` | Requests to which `BRIDGE_BEDROCK_CONVERSE_CACHE` added cache points | `bedrock.converse.tokens.cache_read` should rise with it |
 | `bedrock.rate_waits` | Requests, chat included, that waited for `BRIDGE_BEDROCK_REQUESTS_PER_MINUTE` | |
 | `bedrock.invoke.forward_error.server` / `.timeout` | No answer: could not connect, connection broken, or `BRIDGE_BEDROCK_READ_TIMEOUT` passed | Endpoint, region, network |
 | `bedrock.invoke.forward_no_usage` | A 2xx answer without token usage; its whole reservation was kept | If it keeps rising, the ledger runs high and limits are reached early |

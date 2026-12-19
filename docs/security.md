@@ -1,7 +1,7 @@
 # Security
 
 This page covers what the bridge protects, what each safeguard stops, the risks that remain,
-and where your data goes. It describes this release (Claude API backend only) as configured by
+and where your data goes. It describes this release as configured by
 `compose.yaml` and the example env files.
 
 ## What is being protected
@@ -30,12 +30,17 @@ With compose.gitea.yaml:  CodeKB ─→ gitea-proxy (nginx) ─→ your Gitea (G
 ```
 
 - **With the `bedrock` backend** model calls go to Amazon Bedrock
-  instead, re-signed with your AWS credentials and **not redacted**: the body leaves exactly as
-  CodeKB built it. Use CodeKB's Bedrock guardrail (`CODEKB_BEDROCK_GUARDRAIL_ENABLED=true` with
+  instead, re-signed with your AWS credentials and **not redacted**: your code leaves exactly as
+  CodeKB sent it. Use CodeKB's Bedrock guardrail (`CODEKB_BEDROCK_GUARDRAIL_ENABLED=true` with
   its ID and version) for secret and personal-data filtering. The example `codekb.env` turns the
   guardrail off; with the `bedrock` backend and that setting there is **no filtering at all**.
   `bedrock.invoke.forward_no_guardrail` in `/_bridge/stats` counts requests sent without a
   guardrail.
+- **The guardrail does not look at code that chat and overviews read.** They fetch source through
+  tools, and Bedrock guardrails skip tool results. With CodeKB's own guardrail rules, made-up AWS keys,
+  a GitHub token, an email address and a phone number were masked in the prompts of an analysis, but in a
+  tool result the model received them as they were; only its answer was masked. So a secret in your code
+  reaches the model once someone asks about that code.
 - **With the `batch` backend** prompts are redacted the same way and sent as a Message Batch.
   Anthropic stores each batch's prompts and results until the batch is deleted, at most 29
   days. Chat and overviews are not batched. The bridge deletes each batch once it has read the results
@@ -97,7 +102,8 @@ With compose.gitea.yaml:  CodeKB ─→ gitea-proxy (nginx) ─→ your Gitea (G
 - **AWS permissions for the `bedrock` backend are yours to limit.** Give the credential only
   `bedrock:InvokeModel` (and `bedrock:InvokeModelWithResponseStream` for chat and overviews), on the inference profiles in `BRIDGE_MODEL_MAP` and the foundation
   models behind them (a cross-region profile needs both, in every region it routes to). This
-  advice was tested against real AWS for an analysis with one model, not for chat.
+  advice was tested against real AWS with one model, for analysis, chat and overviews. A guardrail also needs
+  `bedrock:ApplyGuardrail` on it.
 - **Secret files and container users.** Compose file secrets keep the host file's owner and
   mode (0600, owned by you), which other users inside the containers cannot read on Linux.
   - The bridge starts as root only to copy them into a tmpfs (`/run/bridge-secrets`, files 0400
