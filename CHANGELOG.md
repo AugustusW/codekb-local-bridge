@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.3 (2026-12-20)
+
+- New: `BRIDGE_BEDROCK_REQUESTS_PER_MINUTE` spaces out requests to Amazon Bedrock, for accounts with a low
+  quota. Without it CodeKB runs into 429 answers there and the analysis ends as `FAILED`. Off by default.
+- The `bedrock` backend has now been run against real AWS, including a full analysis. The documentation said
+  it was not; `docs/testing.md` lists what was run and what was not (guardrails, for one).
+- **Upgrading:** run `docker compose up -d --build bridge` with the compose files you use. No setting has to change.
+
 ## 0.4.2 (2026-12-19)
 
 - Security: AWS secret access keys are now redacted where configuration files hold them: `.env`,

@@ -19,6 +19,7 @@ from .errors import AwsError, aws_error_response
 from .health import now_iso, register_health_routes, startup_checks
 from .kms_routes import register_kms_routes
 from .limits import renamed_models
+from .rate import RequestRate
 from .vectors.routes import register_vector_routes
 
 logger = logging.getLogger("bridge")
@@ -78,6 +79,8 @@ def create_app(
     app.state.converse_llm = converse_llm
     app.state.now = now
     app.state.counters = collections.Counter()
+    per_minute = settings.bedrock_requests_per_minute
+    app.state.request_rate = RequestRate(per_minute) if per_minute else None
     app.add_middleware(BodyLimit, counters=app.state.counters)
     if getattr(llm, "batched", False):
         # Batch items finish after their callers may have gone: the backend settles them.

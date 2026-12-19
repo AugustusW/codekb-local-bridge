@@ -185,3 +185,16 @@ def test_anthropic_backend_has_no_bedrock_settings(base_env):
 
 def test_batch_backend_is_implemented(base_env):
     assert load_settings({**base_env, "BRIDGE_LLM_BACKEND": "batch"}).llm_backend == "batch"
+
+
+def test_requests_per_minute_is_off_by_default_and_read(bedrock_env):
+    assert load_settings(bedrock_env).bedrock_requests_per_minute == 0
+    bedrock_env["BRIDGE_BEDROCK_REQUESTS_PER_MINUTE"] = "9"
+    assert load_settings(bedrock_env).bedrock_requests_per_minute == 9
+
+
+@pytest.mark.parametrize("value", ["-1", "1.5", "ten"])
+def test_bad_requests_per_minute_rejected(bedrock_env, value):
+    bedrock_env["BRIDGE_BEDROCK_REQUESTS_PER_MINUTE"] = value
+    with pytest.raises(ConfigError, match="BRIDGE_BEDROCK_REQUESTS_PER_MINUTE"):
+        load_settings(bedrock_env)

@@ -44,8 +44,8 @@ Run by hand, not in CI:
   answered in 13 to 18 seconds, and the four overview documents took 8 minutes and 2.4 million
   tokens. Chat's impact analysis mode and hyperspace overviews were not run.
 - The `batch` backend was run end to end with CodeKB v1.2.1 against the Batches API once, on a small
-  repository. The `bedrock` backend was tested only against a local fake Bedrock, with signatures
-  compared to the boto3 client's, **not against real AWS**.
+  repository.
+- The `bedrock` backend was run against real AWS: see [below](#bedrock-backend-on-real-aws).
 - The embedding fallback was checked against two real Ollama hosts: switchover after the primary
   timeout, cosine 0.999998 between the two hosts' vectors, and the bridge container refusing to
   start when the fallback reports a different model build. Not inside a full analysis.
@@ -60,10 +60,27 @@ Run by hand, not in CI:
   2026-12-18 in a local Linux arm64 Docker (docker-in-docker) as uid 1001, and runs in CI on
   x86_64 and arm64. No analysis has been run on Linux.
 
-Not tested: a full analysis on Linux, Windows hosts, repositories much larger than the two above, Claude models
-other than `claude-haiku-5-5` in a full analysis of more than a few small files, and how CodeKB reacts when
+Not tested: a full analysis on Linux, Windows hosts, repositories much larger than those above, and how CodeKB reacts when
 the bridge refuses a request at a spending limit mid-analysis. Nor are private repositories by Git URL on GitLab, Bitbucket or a Git
 server other than Gitea; upload a zip instead.
+
+### Bedrock backend on real AWS
+
+Run on 2026-12-19 in `ap-southeast-2`, with one new AWS account. The automated tests use a local fake Bedrock
+and compare the bridge's signatures with those of the boto3 client.
+
+- A full analysis with CodeKB v1.2.1 and Claude Sonnet 4.6 (`au.anthropic.claude-sonnet-4-6`) of a private
+  repository: 175 files, 828 functions. It took 13 minutes, 104 requests and about 537k tokens, roughly 3 USD
+  at list price, and every function got a description. This was the second try: the first ended as `FAILED`
+  because of the account's [low request quota](configuration.md#low-request-quotas).
+- Single requests with Claude Haiku 4.5: `InvokeModel` by inference profile ID and by ARN, `Converse`,
+  `ConverseStream`, tool use in a stream, an error from AWS passed on, and the bridge's own refusals. The
+  ledger matched the usage AWS reported. `Converse` also with Amazon Nova Micro.
+- Credentials: an IAM key pair, temporary credentials with a session token, and a short-term Bedrock API key.
+
+Not tested on real AWS: guardrails, CodeKB's own chat and overviews, prompt cache hits, starting the bridge with
+`compose.bedrock.yaml` (the same image was started with `docker run`), other regions, and the Claude 5 models,
+which this account could not use.
 
 ## Compatibility
 

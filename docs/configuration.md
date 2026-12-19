@@ -146,10 +146,9 @@ After a change run `docker compose up -d gitea-proxy`. If your Gitea gets anothe
 
 ## Bedrock backend
 
-**Not tested against real AWS.** The tests run against a local fake Bedrock and compare the
-bridge's signatures with those of the boto3 `bedrock-runtime` client. With
-`BRIDGE_LLM_BACKEND=bedrock` the bridge re-signs each Claude request with the credentials below
-and forwards it to Amazon Bedrock unchanged.
+With `BRIDGE_LLM_BACKEND=bedrock` the bridge re-signs each Claude request with the credentials below
+and forwards it to Amazon Bedrock unchanged. What was run against real AWS, and what was not:
+[Testing](testing.md#bedrock-backend-on-real-aws).
 
 To use it, put the AWS credential in a 0600 file, set the region, access key ID (for an IAM key
 pair) and a model map of Bedrock inference profile IDs in `.env.bridge`, and start the stack with
@@ -168,6 +167,7 @@ docker compose -f compose.yaml -f compose.bedrock.yaml up -d
 | `BRIDGE_BEDROCK_SESSION_TOKEN_FILE` | File holding a session token, for temporary credentials. | unset | |
 | `BRIDGE_BEDROCK_BEARER_TOKEN_FILE` | File holding an Amazon Bedrock API key, sent as `Authorization: Bearer`. Use instead of the IAM pair. | either this or the IAM pair | `/run/bridge-secrets/bedrock_credential` |
 | `BRIDGE_BEDROCK_READ_TIMEOUT` | Seconds to wait for one Bedrock response. Keep it at or above `CODEKB_BEDROCK_READ_TIMEOUT`. | `1800` | |
+| `BRIDGE_BEDROCK_REQUESTS_PER_MINUTE` | Spaces out Claude requests, analyses and chat together: `10` lets one through every 6 seconds and the others wait. `0` turns it off. See [Low request quotas](#low-request-quotas). | `0` | `9` |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK` | **Must not be set** with the `bedrock` backend. The bridge refuses to start if any is set, so credentials never show in `docker inspect`. They are ignored with the `anthropic` backend. | | |
 
 With this backend, the right-hand side of `BRIDGE_MODEL_MAP` is a Bedrock inference profile ID or
@@ -212,6 +212,26 @@ secret for it yourself if you use temporary credentials. The override uses Compo
 Switching between `compose.yaml` alone and the override changes the bridge's secret mounts: run
 `up -d --force-recreate bridge`, since Compose does not recreate a container for a changed secret
 source alone.
+
+### Low request quotas
+
+A new AWS account can have a very low quota of requests per minute: ours had 10 for Claude Sonnet 4.6,
+where AWS's default is 10,000. Above it Bedrock answers 429. CodeKB gives up on a function after a few
+tries, and a space with even one function missing ends as `FAILED` and cannot be refreshed. An analysis of
+828 functions with `CODEKB_SUMMARIZATION_CONCURRENCY=2` got 61 such answers and missed 11 functions;
+with the limit set to 9, the next run got none and described all 828.
+
+Look up your quota under Service Quotas, Amazon Bedrock, "model inference requests per minute" for your
+model, and set `BRIDGE_BEDROCK_REQUESTS_PER_MINUTE` a little below it. One limit covers all models, so use
+the lowest quota among those in your model map. Other programs using the same account are not counted.
+A waiting request keeps its concurrency slot but reserves no tokens; `bedrock.rate_waits` in the stats
+counts the requests that had to wait. Service Quotas refuses a request for less than AWS's default, so
+asking for a modest increase may need a support case.
+
+Chat and analyses wait in the same line. During an analysis, one chat request can wait up to
+(`BRIDGE_MAX_CONCURRENCY` + `BRIDGE_CONVERSE_CONCURRENCY`) × 60 / the limit, in seconds: 80 with the default
+8 and 4 and a limit of 9. Lower `BRIDGE_MAX_CONCURRENCY` to shorten that. A chat request whose caller leaves while
+waiting is dropped; an analysis request is still sent.
 
 ## Batch backend
 
@@ -370,7 +390,7 @@ translates to the Claude Messages API.
 
 - **They always answer directly.** With `BRIDGE_LLM_BACKEND=batch` they go to the Claude API at
   full price; only analyses use batches. With `bedrock` they are forwarded to Amazon Bedrock
-  unchanged (not tested against real AWS).
+  unchanged; CodeKB's own chat and overviews were not run that way.
 - **They have their own slots** (`BRIDGE_CONVERSE_CONCURRENCY`), and share the token limits with
   everything else.
 - **One question is several requests.** The agent looks things up step by step and sends the

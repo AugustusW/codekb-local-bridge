@@ -37,6 +37,7 @@ from .errors import AwsError
 from .eventstream import encode_event, encode_exception, metadata_usage, split_frames
 from .limits import check_max_tokens, estimate_tokens, resolve_model, usage_tokens, utc_day
 from .llm.base import ForwardError, ForwardResult, ForwardStream, LLMError
+from .rate import wait_for_turn
 
 logger = logging.getLogger("bridge.converse")
 
@@ -108,6 +109,7 @@ class ConverseRun:
         await state.converse_slots.acquire()
         self._slot = True
         state.converse_active.add(self)
+        await wait_for_turn(state)
         day = utc_day(state.now())
         self._reservation = await reserve_or_undo(
             state.ledger, day, self.estimate, settings.daily_token_limit, settings.total_token_limit

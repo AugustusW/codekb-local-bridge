@@ -30,7 +30,7 @@ other Git servers (upload a zip instead). What was run, and how: [docs/testing.m
 |---|---|
 | `anthropic` (default) | The Claude API, after secret redaction |
 | [`batch`](docs/configuration.md#batch-backend) | Claude Message Batches, after secret redaction: half price, but an analysis can take hours |
-| [`bedrock`](docs/configuration.md#bedrock-backend) | Amazon Bedrock with your AWS credentials, **not redacted**; not tested against real AWS |
+| [`bedrock`](docs/configuration.md#bedrock-backend) | Amazon Bedrock with your AWS credentials, **not redacted**; its guardrails are not tested |
 
 ## Requirements
 

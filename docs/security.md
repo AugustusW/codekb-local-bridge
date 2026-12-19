@@ -29,7 +29,7 @@ token, CodeKB sends it to GitHub; it does not go through the bridge.
 With compose.gitea.yaml:  CodeKB ─→ gitea-proxy (nginx) ─→ your Gitea (GITEA_URL)
 ```
 
-- **With the `bedrock` backend** (not tested against real AWS) model calls go to Amazon Bedrock
+- **With the `bedrock` backend** model calls go to Amazon Bedrock
   instead, re-signed with your AWS credentials and **not redacted**: the body leaves exactly as
   CodeKB built it. Use CodeKB's Bedrock guardrail (`CODEKB_BEDROCK_GUARDRAIL_ENABLED=true` with
   its ID and version) for secret and personal-data filtering. The example `codekb.env` turns the
@@ -97,7 +97,7 @@ With compose.gitea.yaml:  CodeKB ─→ gitea-proxy (nginx) ─→ your Gitea (G
 - **AWS permissions for the `bedrock` backend are yours to limit.** Give the credential only
   `bedrock:InvokeModel` (and `bedrock:InvokeModelWithResponseStream` for chat and overviews), on the inference profiles in `BRIDGE_MODEL_MAP` and the foundation
   models behind them (a cross-region profile needs both, in every region it routes to). This
-  advice is not tested against real AWS.
+  advice was tested against real AWS for an analysis with one model, not for chat.
 - **Secret files and container users.** Compose file secrets keep the host file's owner and
   mode (0600, owned by you), which other users inside the containers cannot read on Linux.
   - The bridge starts as root only to copy them into a tmpfs (`/run/bridge-secrets`, files 0400

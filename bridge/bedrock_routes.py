@@ -18,6 +18,7 @@ from .embedding import EmbeddingError
 from .errors import AwsError
 from .limits import check_max_tokens, estimate_tokens, resolve_model, usage_tokens, utc_day
 from .llm.base import ForwardError, LLMError
+from .rate import wait_for_turn
 from .redaction import redact_messages
 
 logger = logging.getLogger("bridge.invoke")
@@ -258,6 +259,7 @@ def register_bedrock_routes(app: FastAPI) -> None:
         if not headers.get("x-amzn-bedrock-guardrailidentifier"):
             state.counters["bedrock.invoke.forward_no_guardrail"] += 1
         async with state.invoke_slots:
+            await wait_for_turn(state)
             day = utc_day(state.now())
             reservation = await reserve_or_undo(
                 ledger, day, estimate, settings.daily_token_limit, settings.total_token_limit

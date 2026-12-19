@@ -4,7 +4,7 @@ unchanged.
 The body goes out byte for byte as CodeKB sent it (anthropic_version, guardrail fields and
 all); only an allowlist of Bedrock request headers is copied. Requests are signed with SigV4
 (service "bedrock") or sent with a Bedrock API key as a bearer token. No retries: CodeKB
-retries, and two retry layers would multiply attempts. Not tested against real AWS.
+retries, and two retry layers would multiply attempts.
 """
 
 from collections.abc import Mapping

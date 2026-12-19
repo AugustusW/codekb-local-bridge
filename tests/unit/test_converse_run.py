@@ -54,6 +54,7 @@ def make(tmp_path):
             converse_slots=asyncio.Semaphore(1),
             converse_active=set(),
             counters=collections.Counter(),
+            request_rate=None,
             ledger=ledger,
             now=lambda: 1797638400.0,
         )

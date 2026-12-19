@@ -1,6 +1,6 @@
 [project]
 name = "codekb-local-bridge"
-version = "0.4.2"
+version = "0.4.3"
 description = "Lets an unmodified awslabs/codekb run against the Claude API, an Ollama-compatible embedding endpoint and pgvector."
 license = "Apache-2.0"
 requires-python = ">=3.12"

@@ -1,4 +1,4 @@
-# Override for the bedrock backend (not tested against real AWS):
+# Override for the bedrock backend:
 #   docker compose -f compose.yaml -f compose.bedrock.yaml up -d
 # The bridge gets the Bedrock credential instead of the Claude API key. The other settings
 # (region, access key ID, model map) go in .env.bridge; see docs/configuration.md.
