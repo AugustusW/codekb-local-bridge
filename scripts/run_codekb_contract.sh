@@ -33,6 +33,8 @@ SECRET="contract-$(openssl rand -hex 8)"
 umask 077
 printf '%s\n' "$SECRET" > "$WORK/bridge.secret"
 printf 'unused\n' > "$WORK/anthropic.key"
+openssl rand -hex 32 > "$WORK/kms.key"
+KMS_ARN=arn:aws:kms:us-east-1:000000000000:key/contract
 cat > "$WORK/pytest.ini" <<'INI'
 [pytest]
 markers =
@@ -47,7 +49,8 @@ BRIDGE_DATABASE_URL="postgresql://bridge:contract@127.0.0.1:$PG_PORT/bridge" \
 BRIDGE_VECTOR_BUCKET=codekb-contract-vectors BRIDGE_VECTOR_INDEX=codekb-index \
 BRIDGE_EMBED_PRIMARY_URL=http://unused:11434 \
 BRIDGE_ANTHROPIC_KEY_FILE="$WORK/anthropic.key" \
-BRIDGE_MODEL_MAP='{"us.anthropic.claude-opus-4-6-v1":"claude-haiku-5-5"}' \
+BRIDGE_KMS_KEY_FILE="$WORK/kms.key" BRIDGE_KMS_KEY_ARN="$KMS_ARN" \
+BRIDGE_MODEL_MAP='{"us.anthropic.claude-opus-4-6-v1":"claude-opus-4-6"}' \
 BRIDGE_USAGE_DB="$WORK/usage.sqlite3" FAKE_LLM_MODE="${FAKE_LLM_MODE:-normal}" \
   env -u ANTHROPIC_API_KEY "$ROOT/.venv/bin/uvicorn" --factory tests.fake_bridge:app \
   --app-dir "$ROOT" --host 127.0.0.1 --port "$PORT" > "$WORK/bridge.log" 2>&1 &
@@ -67,6 +70,7 @@ set +e
     AWS_ACCESS_KEY_ID=CONTRACTKEY AWS_SECRET_ACCESS_KEY="$SECRET" AWS_REGION=us-east-1 \
     AWS_ENDPOINT_URL_S3VECTORS="http://127.0.0.1:$PORT" \
     AWS_ENDPOINT_URL_BEDROCK_RUNTIME="http://127.0.0.1:$PORT" \
+    AWS_ENDPOINT_URL_KMS="http://127.0.0.1:$PORT" CODEKB_GIT_CREDENTIALS_KMS_KEY_ARN="$KMS_ARN" \
     CODEKB_S3_VECTORS_BUCKET=codekb-contract-vectors CODEKB_S3_VECTORS_INDEX=codekb-index \
     CODEKB_S3_VECTORS_REGION=us-east-1 FAKE_LLM_MODE="${FAKE_LLM_MODE:-normal}" \
     CODEKB_BEDROCK_REGION=us-east-1 CODEKB_BEDROCK_GUARDRAIL_ENABLED=false CODEKB_LLM_STARTUP_CHECK=false \
@@ -77,6 +81,6 @@ set +e
 STATUS=$?
 set -e
 echo "=== bridge: s3vectors requests and unknown operations ==="
-grep -oE '"POST /[A-Za-z]+ HTTP/1.1" [0-9]+|"POST /model/[^ ]+/invoke HTTP/1.1" [0-9]+' "$WORK/bridge.log" | sort | uniq -c
+grep -oE '"POST /[A-Za-z]* HTTP/1.1" [0-9]+|"POST /model/[^ ]+/invoke HTTP/1.1" [0-9]+' "$WORK/bridge.log" | sort | uniq -c
 grep -i "unsupported operation" "$WORK/bridge.log" || echo "(no unsupported operations)"
 exit $STATUS

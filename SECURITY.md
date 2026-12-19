@@ -6,7 +6,7 @@ Security fixes go into the latest release and the default branch.
 
 | Version                  | Supported |
 |--------------------------|-----------|
-| 0.2.x (latest release)   | ✅         |
+| 0.4.x (latest release)   | ✅         |
 | default branch, latest   | ✅         |
 | anything older           | ❌         |
 

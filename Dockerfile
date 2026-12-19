@@ -19,4 +19,7 @@ ENTRYPOINT ["/usr/local/bin/bridge-entrypoint"]
 
 EXPOSE 8787
 # --limit-concurrency is not set: the bridge bounds upstream concurrency itself.
-CMD ["uvicorn", "--factory", "bridge.app:app_from_env", "--host", "0.0.0.0", "--port", "8787", "--no-server-header"]
+# --timeout-graceful-shutdown: without it uvicorn waits for running answers until Docker kills it
+# (after 10 s), and their token reservations are never settled.
+CMD ["uvicorn", "--factory", "bridge.app:app_from_env", "--host", "0.0.0.0", "--port", "8787", "--no-server-header", \
+     "--timeout-graceful-shutdown", "3"]

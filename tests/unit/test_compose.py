@@ -158,7 +158,31 @@ def test_codekb_env_example_uses_service_names():
     env = dict(ln.split("=", 1) for ln in text.splitlines() if "=" in ln and not ln.startswith("#"))
     assert env["AWS_ENDPOINT_URL_BEDROCK_RUNTIME"] == "http://bridge:8787"
     assert env["AWS_ENDPOINT_URL_S3VECTORS"] == "http://bridge:8787"
-    assert env["AWS_ENDPOINT_URL_S3"] == "http://storage:8333"
+    assert env["AWS_ENDPOINT_URL_S3"] == "http://storage.localhost:8333"
+
+
+def test_codekb_env_example_lets_the_web_page_upload_to_the_storage(compose):
+    """The browser uploads to {bucket}.{endpoint host}; CodeKB's own policy blocks that origin."""
+    text = (ROOT / "examples" / "codekb.env.example").read_text()
+    env = dict(ln.split("=", 1) for ln in text.splitlines() if "=" in ln and not ln.startswith("#"))
+    scheme, host = env["AWS_ENDPOINT_URL_S3"].split("://")
+    origin = f"{scheme}://{env['CODEKB_S3_BUCKET']}.{host}"
+    policy = dict(d.strip().split(" ", 1) for d in env["CODEKB_SECURITY_CSP"].split(";"))
+    assert policy.pop("connect-src").split() == ["'self'", origin]
+    # The rest is CodeKB v1.2.1's own policy (core/default.yaml), unchanged.
+    assert policy == {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data:",
+        "font-src": "'self' data:",
+        "worker-src": "'self' blob:",
+        "frame-ancestors": "'none'",
+        "object-src": "'none'",
+        "base-uri": "'self'",
+    }
+    aliases = compose["services"]["storage"]["networks"]["front"]["aliases"]
+    assert {host.split(":")[0], origin.split("://")[1].split(":")[0]} <= set(aliases)
 
 
 def test_bridge_env_example_allows_both_wirings():
@@ -173,10 +197,10 @@ def test_codekb_image_tag_matches_compat(compose):
 
 
 def test_storage_accepts_virtual_hosted_bucket_names(compose):
-    # CodeKB forces virtual-hosted S3 addressing: {bucket}.host.docker.internal / {bucket}.storage.
+    # CodeKB forces virtual-hosted S3 addressing: {bucket}.<one of these names>.
     storage = compose["services"]["storage"]
     domain = next(a for a in storage["command"] if a.startswith("-s3.domainName="))
-    assert set(domain.split("=", 1)[1].split(",")) == {"host.docker.internal", "storage"}
+    assert set(domain.split("=", 1)[1].split(",")) == {"host.docker.internal", "storage", "storage.localhost"}
     assert "codekb-files.storage" in storage["networks"]["front"]["aliases"]
 
 
@@ -244,3 +268,110 @@ def test_bedrock_override_keeps_loopback_ports_and_no_restart(tmp_path):
         for port in svc.get("ports", []):
             assert port.get("host_ip") == "127.0.0.1", (name, port)
         assert svc.get("restart") == "no", name
+
+
+def test_shutdown_is_shorter_than_dockers_patience():
+    """Docker kills the container 10 s after SIGTERM; settling the cut answers takes up to 5 s."""
+    text = (ROOT / "Dockerfile").read_text()
+    command = json.loads(text[text.rindex("CMD [") + 4 :].replace("\\\n", ""))
+    assert int(command[command.index("--timeout-graceful-shutdown") + 1]) + 5 < 10
+
+
+KMS_ARN = "arn:aws:kms:us-east-1:000000000000:key/codekb-git-credentials"
+
+
+def _bridge_with(tmp_path, *files: str) -> dict:
+    for f in ("compose.yaml", "Dockerfile", *files):
+        shutil.copy(ROOT / f, tmp_path / f)
+    shutil.copy(ROOT / "examples" / "bridge.env.example", tmp_path / ".env.bridge")
+    env = {**os.environ, "BRIDGE_SECRETS_DIR": str(tmp_path / "secrets")}
+    env["COMPOSE_FILE"] = os.pathsep.join(("compose.yaml", *files))
+    env.pop("BRIDGE_KMS_KEY_ARN", None)
+    args = ["docker", "compose", "config", "--format", "json"]
+    r = subprocess.run(args, cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)["services"]["bridge"]
+
+
+@needs_docker
+@pytest.mark.parametrize(
+    ("files", "key_mounted"),
+    [
+        (("compose.kms.yaml",), True),
+        (("compose.bedrock.yaml", "compose.kms.yaml"), True),
+        # The wrong order: the setting without the file, which load_settings refuses.
+        (("compose.kms.yaml", "compose.bedrock.yaml"), False),
+    ],
+)
+def test_kms_override(tmp_path, files, key_mounted):
+    bridge = _bridge_with(tmp_path, *files)
+    mounted = {s["source"] for s in bridge["secrets"]}
+    assert ("bridge_kms_key" in mounted) is key_mounted
+    assert {"bridge_secret_access_key", "pgpass"} <= mounted
+    assert bridge["environment"]["BRIDGE_KMS_KEY_FILE"] == "/run/bridge-secrets/bridge_kms_key"
+    assert bridge["environment"]["BRIDGE_KMS_KEY_ARN"] == KMS_ARN
+
+
+def test_default_stack_has_no_kms(compose):
+    assert "bridge_kms_key" not in compose["secrets"]
+    assert not [k for k in compose["services"]["bridge"]["environment"] if "KMS" in k]
+
+
+def test_codekb_env_example_offers_the_same_kms_key_commented_out():
+    lines = (ROOT / "examples" / "codekb.env.example").read_text().splitlines()
+    assert f"# CODEKB_GIT_CREDENTIALS_KMS_KEY_ARN={KMS_ARN}" in lines
+    assert "# AWS_ENDPOINT_URL_KMS=http://bridge:8787" in lines
+
+
+def _with_files(tmp_path, *files: str, profile: bool = True) -> dict:
+    for f in ("compose.yaml", "Dockerfile", *files):
+        shutil.copy(ROOT / f, tmp_path / f)
+    shutil.copy(ROOT / "examples" / "bridge.env.example", tmp_path / ".env.bridge")
+    shutil.copy(ROOT / "examples" / "codekb.env.example", tmp_path / "codekb.env")
+    env = {**os.environ, "BRIDGE_SECRETS_DIR": str(tmp_path / "secrets")}
+    env["COMPOSE_FILE"] = os.pathsep.join(("compose.yaml", *files))
+    for name in ("COMPOSE_PROFILES", "GITEA_URL", "GITEA_CA_FILE"):
+        env.pop(name, None)
+    args = ["docker", "compose", *(["--profile", "codekb"] if profile else []), "config", "--format", "json"]
+    r = subprocess.run(args, cwd=tmp_path, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)["services"]
+
+
+GITEA_ORDERS = [
+    ("compose.gitea.yaml",),
+    ("compose.kms.yaml", "compose.gitea.yaml"),
+    ("compose.gitea.yaml", "compose.kms.yaml"),
+    ("compose.bedrock.yaml", "compose.kms.yaml", "compose.gitea.yaml"),
+]
+
+
+@needs_docker
+@pytest.mark.parametrize("files", GITEA_ORDERS)
+def test_gitea_override(tmp_path, files):
+    services = _with_files(tmp_path, *files)
+    proxy, codekb = services["gitea-proxy"], services["codekb"]
+    assert "ports" not in proxy
+    assert proxy["restart"] == "no"
+    assert proxy["image"] == "nginx:1.30.9-alpine"
+    assert proxy["networks"] == {"front": {"aliases": ["gitea.internal"]}}
+    assert proxy["cap_drop"] == ["ALL"] and proxy["read_only"] is True
+    # DAC_READ_SEARCH: on Linux root without it cannot read the 0600 key of the user who made it.
+    assert sorted(proxy["cap_add"]) == ["CHOWN", "DAC_READ_SEARCH", "SETGID", "SETUID"]
+    assert "no-new-privileges:true" in proxy["security_opt"]
+    assert any(h.startswith("host.docker.internal") for h in proxy["extra_hosts"])  # Linux
+    assert proxy["environment"]["GITEA_URL"] == "http://host.docker.internal:3000"
+    assert codekb["environment"]["GIT_CONFIG_GLOBAL"] == "/etc/gitea-proxy/gitconfig"
+    assert {v["target"] for v in codekb["volumes"]} == {
+        "/etc/gitea-proxy/gitconfig",
+        "/etc/gitea-proxy/tls.crt",
+    }
+    assert all(v["read_only"] for v in codekb["volumes"])
+    assert codekb["depends_on"]["gitea-proxy"]["condition"] == "service_healthy"
+    assert codekb["depends_on"]["bridge"]["condition"] == "service_healthy"
+    holders = {n for n, svc in services.items() if "gitea_proxy.key" in json.dumps(svc.get("volumes", []))}
+    assert holders == {"gitea-proxy"}
+
+
+def test_default_stack_has_no_gitea():
+    assert "gitea" not in (ROOT / "compose.yaml").read_text().lower()

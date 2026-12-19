@@ -1,0 +1,14 @@
+# shellcheck shell=sh
+# Sourced by the nginx image before it fills in default.conf.template. Checks GITEA_URL here, because
+# nginx's own message would not name the setting.
+gitea_refuse() { echo "GITEA_URL $1 (it is '${GITEA_URL:-}'); set it in .env, for example http://host.docker.internal:3000" >&2; exit 1; }
+
+GITEA_URL="${GITEA_URL%/}"
+echo "$GITEA_URL" | grep -Eqx 'https?://[A-Za-z0-9._-]+(:[0-9]{1,5})?' \
+  || gitea_refuse "must be http(s)://host[:port] without a path or user name"
+echo "$GITEA_URL" | grep -Eqx 'https://[0-9.]+(:[0-9]+)?' \
+  && gitea_refuse "must use the name on the certificate, not an IP address, with https"
+gitea_host="${GITEA_URL#*://}"
+getent ahosts "${gitea_host%%:*}" >/dev/null || gitea_refuse "names a host that cannot be found from a container"
+export GITEA_URL
+cat /etc/ssl/certs/ca-certificates.crt /etc/gitea-proxy/extra-ca.pem > /tmp/gitea-ca.pem

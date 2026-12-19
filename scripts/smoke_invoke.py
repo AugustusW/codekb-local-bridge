@@ -25,7 +25,7 @@ from bridge.usage import UsageLedger  # noqa: E402
 from tests.fakes import FakeEmbedder  # noqa: E402
 from tests.live import client, free_port, serve  # noqa: E402
 
-MODEL_ID = "us.anthropic.claude-opus-4-6-v1"
+MODEL_ID = "us.anthropic.claude-haiku-5-5"
 
 
 def main() -> int:

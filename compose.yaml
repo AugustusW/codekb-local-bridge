@@ -5,6 +5,7 @@
 # Optional services: `--profile codekb` (CodeKB itself, on the same network) and
 # `--profile ollama` (an Ollama container for embeddings, for hosts without one).
 # Containers reach each other by service name (bridge:8787, storage:8333, ollama:11434).
+# The storage is also storage.localhost, a name the browser on this machine can reach too.
 # After an upgrade run `docker compose up -d --build`: the bridge image must match this file.
 
 name: codekb-bridge
@@ -78,14 +79,14 @@ services:
   # S3-compatible store for CodeKB's files. SeaweedFS because CodeKB relies on
   # conditional writes (If-Match -> 412), which Garage v2.4.1 ignores (internal S0 record).
   # CodeKB forces virtual-hosted addressing ({bucket}.{host}); -s3.domainName lists the host
-  # names CodeKB may use (host.docker.internal from a separate container, storage on this network).
+  # names CodeKB may use (host.docker.internal from a separate container, the other two on this network).
   storage:
     image: chrislusf/seaweedfs:4.58
     restart: "no"
     # The image's entrypoint drops to the seaweed user (uid 1000) before reading -s3.config, so
     # first copy the secret into a tmpfs that user can read. $$@ is "$@" after interpolation.
     entrypoint: ["/bin/sh", "-c", "install -m 0400 -o seaweed -g seaweed /run/secrets/seaweedfs_s3_config /run/storage-secrets/s3.json && exec /entrypoint.sh \"$$@\"", "--"]
-    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/run/storage-secrets/s3.json", "-s3.domainName=host.docker.internal,storage"]
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/run/storage-secrets/s3.json", "-s3.domainName=host.docker.internal,storage,storage.localhost"]
     secrets:
       - seaweedfs_s3_config
     tmpfs:
@@ -98,8 +99,10 @@ services:
       front:
         aliases:
           - codekb-files.storage
+          - storage.localhost
+          - codekb-files.storage.localhost
 
-  # CodeKB on the same network: reaches http://bridge:8787 and http://storage:8333.
+  # CodeKB on the same network: reaches http://bridge:8787 and http://storage.localhost:8333.
   # `docker compose --profile codekb up -d`; needs codekb.env next to this file.
   codekb:
     image: codekb:v1.2.1

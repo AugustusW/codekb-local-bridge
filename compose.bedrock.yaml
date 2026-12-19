@@ -9,6 +9,8 @@
 #                               set BRIDGE_BEDROCK_ACCESS_KEY_ID in .env.bridge) or
 #                               BRIDGE_BEDROCK_BEARER_TOKEN_FILE (Bedrock API key)
 
+# With compose.kms.yaml too, name that file after this one.
+
 # BRIDGE_ANTHROPIC_KEY_FILE from compose.yaml stays set but points at nothing; the bedrock
 # backend never reads it.
 

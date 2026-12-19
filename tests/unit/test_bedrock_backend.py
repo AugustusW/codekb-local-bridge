@@ -284,3 +284,49 @@ async def test_check_requires_credentials():
     with pytest.raises(ValueError):
         await b.check()
     await backend(FakeBedrock()).check()
+
+
+# --- Converse ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("model_id", ["global.anthropic.claude-haiku-5-5", ARN])
+@pytest.mark.parametrize("op", ["converse", "converse-stream"])
+async def test_converse_signed_like_boto3(frozen, model_id, op):
+    client = boto3.client(
+        "bedrock-runtime",
+        region_name=REGION,
+        endpoint_url=ENDPOINT,
+        aws_access_key_id=ACCESS_KEY,
+        aws_secret_access_key=SECRET,
+    )
+    seen = []
+
+    def grab(request, **_):
+        seen.append(request)
+        raise _Captured
+
+    client.meta.events.register("before-send.bedrock-runtime.*", grab)
+    call = client.converse if op == "converse" else client.converse_stream
+    with pytest.raises(_Captured):
+        call(modelId=model_id, messages=[{"role": "user", "content": [{"text": "說明"}]}])
+    golden = seen[0]
+    headers = {k: (v.decode() if isinstance(v, bytes) else v) for k, v in golden.headers.items()}
+    fake = FakeBedrock()
+    if op == "converse":
+        await backend(fake).forward(model_id, golden.body, headers, op)
+    else:
+        fake.chunks = [b"x"]
+        answer = await backend(fake).open_forward(model_id, golden.body, headers, op)
+        assert answer.status == 200 and [c async for c in answer.chunks] == [b"x"]
+        await answer.aclose()
+        assert fake.closed == 1
+    got = fake.received[0]
+    assert golden.url.endswith(got.raw_path) and got.raw_path.endswith(f"/{op}")
+    assert got.body == golden.body
+    assert _auth_parts(got.headers["authorization"]) == _auth_parts(headers["Authorization"])
+
+
+async def test_open_forward_reads_a_refusal():
+    fake = FakeBedrock(status=429, body=b'{"message":"slow down"}')
+    r = await backend(fake).open_forward("m", BODY, CODEKB_HEADERS, "converse-stream")
+    assert (r.status, r.body) == (429, b'{"message":"slow down"}')

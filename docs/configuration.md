@@ -35,13 +35,41 @@ Required settings have no default; the bridge refuses to start without them.
 | `BRIDGE_LLM_BACKEND` | Model backend: `anthropic` (the Claude API), `batch` (Claude Message Batches, half price, slow; see [Batch backend](#batch-backend)) or `bedrock` (forwards to Amazon Bedrock; see [Bedrock backend](#bedrock-backend)). | `anthropic` | |
 | `BRIDGE_ANTHROPIC_KEY_FILE` | File holding the Claude API key. Required with the `anthropic` and `batch` backends. Set by `compose.yaml` to the mounted secret. | required for `anthropic` and `batch` (set by compose) | `/run/bridge-secrets/anthropic_api_key` |
 | `ANTHROPIC_API_KEY` | **Must not be set.** The bridge refuses to start if it is, so the key never shows in `docker inspect` or process listings. | | |
-| `BRIDGE_MODEL_MAP` | JSON object: CodeKB model ID → Anthropic model. Every model ID CodeKB sends must be listed; others get 400. | required | `{"us.anthropic.claude-opus-4-6-v1":"claude-haiku-5-5"}` |
+| `BRIDGE_MODEL_MAP` | JSON object: the model ID CodeKB sends (Bedrock's name) → the Claude API's name of the same model. Every model ID CodeKB sends must be listed; others get 400. Naming two different models works, but CodeKB then shows and records the wrong one; the bridge logs a warning at startup, unless one side is an ARN that does not contain the model's name. | required | `{"us.anthropic.claude-sonnet-5-5":"claude-sonnet-5-5"}` |
 | `BRIDGE_STRIP_FIELDS` | Comma-separated request fields removed before forwarding. Empty for CodeKB v1.2.1 (every field it sends is accepted by the Claude API). | empty | |
 | `BRIDGE_MAX_TOKENS_CAP` | Highest `max_tokens` accepted per request (400 above it). CodeKB v1.2.1 sends 128000. | `128000` | |
 | `BRIDGE_DAILY_TOKEN_LIMIT` | Tokens per UTC day. See [Spending limits](#spending-limits). | `2000000` | |
 | `BRIDGE_TOTAL_TOKEN_LIMIT` | Tokens over the ledger's lifetime. `0` = no total limit. | `0` | `10000000` |
 | `BRIDGE_MAX_CONCURRENCY` | Model requests in flight at once. Requests beyond it wait. | `8` | `2` |
+| `BRIDGE_CONVERSE_CONCURRENCY` | Chat and overview requests in flight at once. Separate from `BRIDGE_MAX_CONCURRENCY`, so a running analysis or batch cannot block chat. Requests beyond it wait. | `4` | `4` |
+| `BRIDGE_CONVERSE_CACHE` | `on` or `off`. Adds Claude prompt caching to chat requests that use tools, which send the whole conversation again on every step. Cached tokens cost less but count in full towards the token limits. | `on` | `off` |
 | `BRIDGE_REDACTION` | Secret redaction before prompts leave the machine. `off` disables it. | `on` | |
+
+## Private GitHub repositories (emulated KMS)
+
+`compose.kms.yaml` sets both. Without them the bridge refuses KMS requests and CodeKB cannot save
+Git tokens.
+
+| Variable | What it does | Default |
+|---|---|---|
+| `BRIDGE_KMS_KEY_FILE` | File holding the local master key: 64 hexadecimal digits. | unset |
+| `BRIDGE_KMS_KEY_ARN` | The key ARN the bridge answers to. Must equal `CODEKB_GIT_CREDENTIALS_KMS_KEY_ARN` in `codekb.env`. The account and name are made up. | unset |
+
+To use another ARN, set `BRIDGE_KMS_KEY_ARN` in `.env` next to `compose.yaml`, not in `.env.bridge`,
+where `compose.kms.yaml` overrides it. Tokens saved under the old ARN cannot be read afterwards; save
+them again.
+
+## Your own Gitea (`compose.gitea.yaml`)
+
+Set these in `.env` next to `compose.yaml`. Steps: [README](../README.md#repositories-on-your-own-gitea).
+
+| Variable | What it does | Default |
+|---|---|---|
+| `GITEA_URL` | Your Gitea as seen from a container: `http://` or `https://`, host and port, no path and no user name. With `https://` use the name on the certificate; an IP address is refused. Looked up once, when the proxy starts. | `http://host.docker.internal:3000` |
+| `GITEA_CA_FILE` | PEM file with the authority that signed your Gitea's certificate, when it is not a public one. The certificate and its name are always checked. | none |
+
+After a change run `docker compose up -d gitea-proxy`. If your Gitea gets another IP address, run
+`docker compose restart gitea-proxy`.
 
 ## Bedrock backend
 
@@ -62,7 +90,7 @@ and forwards it to Amazon Bedrock unchanged.
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK` | **Must not be set** with the `bedrock` backend. The bridge refuses to start if any is set, so credentials never show in `docker inspect`. They are ignored with the `anthropic` backend. | | |
 
 With this backend, the right-hand side of `BRIDGE_MODEL_MAP` is a Bedrock inference profile ID or
-its ARN, for example `{"us.anthropic.claude-opus-4-6-v1": "global.anthropic.claude-haiku-5-5"}`.
+its ARN, for example `{"us.anthropic.claude-sonnet-5-5": "global.anthropic.claude-sonnet-5-5"}`.
 In most regions a base model ID without a prefix returns 400.
 
 What the bridge does with each Claude request on this backend:
@@ -185,12 +213,29 @@ dimension and refuses to start otherwise). Two ways:
 By default CodeKB runs on the compose network, as `docker compose --profile codekb up -d` or
 through the scripts (`preflight.sh`, `analyze_zip.sh`, `e2e.sh`), which join that network. They
 find it by its compose labels; set `BRIDGE_NETWORK` to use another. CodeKB then uses
-`http://bridge:8787` and `http://storage:8333`, which works on Linux and macOS.
+`http://bridge:8787` and `http://storage.localhost:8333`, which works on Linux and macOS
+(`http://storage:8333` works too, except for zip upload on the web page).
 
 On Docker Desktop, a CodeKB container started by hand outside that network can still use
 `http://host.docker.internal:8787` / `:8333`, with `host.docker.internal:8787` in
 `BRIDGE_ALLOWED_HOSTS` and `--add-host <bucket>.host.docker.internal:host-gateway`. On Linux
 this does not work, because the published ports are bound to 127.0.0.1.
+
+### Zip upload on the web page
+
+CodeKB's page does not send the zip through CodeKB: the browser uploads it to the storage, at the
+address CodeKB uses itself. That needs two settings in `codekb.env`, both in the example file:
+
+- `AWS_ENDPOINT_URL_S3=http://storage.localhost:8333`, a name that works in the containers (a network
+  alias) and in the browser (names ending in `.localhost` mean this machine).
+- `CODEKB_SECURITY_CSP`, CodeKB v1.2.1's own policy with
+  `http://codekb-files.storage.localhost:8333` added to `connect-src`. CodeKB adds the bucket's
+  `amazonaws.com` address to whatever is set here. The setting replaces CodeKB's policy, so
+  compare it with `security.headers` in CodeKB's `backend/src/core/default.yaml` when you upgrade.
+
+Open the page on the machine that runs the stack; from another machine `localhost` is the wrong one.
+The port must be the same inside and outside the containers, so with another `STORAGE_PORT` the page
+cannot upload; `scripts/analyze_zip.sh` still can.
 
 ## Compose settings (`.env` next to `compose.yaml`)
 
@@ -199,18 +244,20 @@ this does not work, because the published ports are bound to 127.0.0.1.
 | `BRIDGE_SECRETS_DIR` | Directory holding the generated secret files. | `~/.config/codekb-bridge` |
 | `BRIDGE_ANTHROPIC_KEY_PATH` | The Claude API key file mounted into the bridge. | `~/.config/codekb-bridge/anthropic_api_key` |
 | `BRIDGE_PORT` | Host port for the bridge, bound to 127.0.0.1 only. | `8787` |
-| `STORAGE_PORT` | Host port for SeaweedFS's S3 API, bound to 127.0.0.1 only. If you change it, change the port in `AWS_ENDPOINT_URL_S3` in `codekb.env` to match; `scripts/analyze_zip.sh` uploads to the port CodeKB puts in its presigned URL. | `8333` |
+| `STORAGE_PORT` | Host port for SeaweedFS's S3 API, bound to 127.0.0.1 only. With another port, a CodeKB using `host.docker.internal` needs it in `AWS_ENDPOINT_URL_S3`, and zip upload on the web page does not work. `scripts/analyze_zip.sh` finds the port itself. | `8333` |
 
 ## Spending limits
 
 The bridge counts Claude tokens in a SQLite ledger (`bridge_state` volume).
 
-- **Before each request** it reserves an estimate: request bytes ÷ 3 (an over-estimate of input
-  tokens) plus `max_tokens`. With CodeKB's `max_tokens` of 128000 that is roughly 130k per
+- **Before each request** it reserves an estimate: request bytes ÷ 3 plus `max_tokens`. The first
+  part is usually more than the input tokens, but long prompts full of code have come out about
+  20% above it. With CodeKB's `max_tokens` of 128000 that is roughly 130k per
   request. If the reservation would take the day's total past `BRIDGE_DAILY_TOKEN_LIMIT`, or the
   lifetime total past `BRIDGE_TOTAL_TOKEN_LIMIT`, the request is refused with
   `ThrottlingException` (429) and nothing is sent. What CodeKB does next is its own retry
-  policy; it was not tested against a refusing bridge.
+  policy; it was not tested against a refusing bridge. Chat and overviews get another error code,
+  and settle a broken-off answer differently: see [Chat and overviews](#chat-and-overviews).
 - **Reservation is taken only once a concurrency slot is free**, so queued requests hold none.
 - **On success** the reservation is replaced by the API's reported usage: input + output (which
   includes thinking) + cache writes + cache reads.
@@ -229,6 +276,49 @@ reservations alone will be refused.
 `curl -s 127.0.0.1:8787/healthz`. The ledger is kept, so a limit lowered below what is already
 used refuses new requests at once.
 
+## Chat and overviews
+
+CodeKB's agent chat and overviews use Amazon Bedrock's `Converse` API, which the bridge
+translates to the Claude Messages API.
+
+- **They always answer directly.** With `BRIDGE_LLM_BACKEND=batch` they go to the Claude API at
+  full price; only analyses use batches. With `bedrock` they are forwarded to Amazon Bedrock
+  unchanged (not tested against real AWS).
+- **They have their own slots** (`BRIDGE_CONVERSE_CONCURRENCY`), and share the token limits with
+  everything else.
+- **One question is several requests.** The agent looks things up step by step and sends the
+  whole conversation again each time, so tokens add up faster than the length of the answer
+  suggests.
+- **An overview is large.** CodeKB first lets the model explore the code, then writes four
+  documents from its report. A space of 120 files took 8 minutes and 2.4 million tokens in
+  the ledger (1.6 million of them cache reads), more than the default
+  `BRIDGE_DAILY_TOKEN_LIMIT`. Raise the limit first: an overview that hits it fails, and what
+  it used is spent.
+- **Do not lower `CODEKB_OVERVIEW_MAX_TOKENS`** (CodeKB's default is 128000). With 32000 the
+  report was cut off and CodeKB produced no document at all, while its status still said
+  `completed`. The report for those 120 files took roughly 100000 output tokens, so a much
+  larger space may reach 128000 and fail the same way. CodeKB has no way to continue a report,
+  on real AWS either. For a large project, create one space per module, generate each overview,
+  and group the spaces in a hyperspace, whose overview is written from theirs (not tried with
+  this bridge yet). Analysis and chat do not have this limit.
+- **At a token limit** the request is refused with `ServiceQuotaExceededException` (400), not
+  `ThrottlingException`: CodeKB's agent library would retry the latter for minutes.
+- **An answer that breaks off** (the connection fails, CodeKB stops, the bridge is stopped) is
+  charged as its input plus the full `max_tokens`, since the output so far is not known. If it
+  broke off before the API reported the input, the reservation is kept, or released for the
+  refusals listed under [Spending limits](#spending-limits).
+- **CodeKB shows fewer tokens than the ledger.** Its usage display leaves out cached tokens, so
+  a question shown as 3,000 tokens can be 40,000 in the ledger. The counters
+  `bedrock.converse.tokens.*` have the split (see [operations](operations.md)).
+- **If you close the page** while an answer is being written, CodeKB still reads that request to
+  its end, then stops: the rest of the answer is billed, no further step is sent.
+- **If CodeKB itself goes away** mid-answer (stopped, or its read timeout), the bridge stops the
+  request. The output so far, hidden thinking included, is not reported, so the ledger counts
+  the input plus the request's whole `max_tokens`. The bill is lower than that. With the
+  `bedrock` backend the reservation is kept.
+- Not supported, refused with a 400 that names the field: images, documents, guardrail settings
+  and other Bedrock-only fields (except with the `bedrock` backend, which forwards them).
+
 ## CodeKB settings (`codekb.env`)
 
 Every line CodeKB needs changed from its defaults to run against the bridge, why, and what
@@ -239,7 +329,8 @@ for the bundled stack.
 |---|---|---|
 | `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` | Sends model calls and embeddings to the bridge. | Calls go to real AWS Bedrock: they fail with the fake key, or are billed there if real AWS credentials are present. |
 | `AWS_ENDPOINT_URL_S3VECTORS` | Sends vector reads and writes to the bridge. | Vector writes go to real AWS. CodeKB writes vectors only after summarising, so the model tokens are already spent when this fails. `scripts/preflight.sh` catches it first. |
-| `AWS_ENDPOINT_URL_S3` | Sends file storage to the bundled SeaweedFS (not through the bridge), `http://storage:8333`. CodeKB puts the bucket in the host name (`codekb-files.storage`); the storage service has that name as a network alias in `compose.yaml`. | Files go to real AWS S3. With another `CODEKB_S3_BUCKET` and the alias not renamed, file storage fails to connect. |
+| `AWS_ENDPOINT_URL_S3` | Sends file storage to the bundled SeaweedFS (not through the bridge), `http://storage.localhost:8333`. CodeKB puts the bucket in the host name (`codekb-files.storage.localhost`); the storage service has that name as a network alias in `compose.yaml`. | Files go to real AWS S3. With another `CODEKB_S3_BUCKET` and the alias not renamed, file storage fails to connect. |
+| `CODEKB_SECURITY_CSP` | CodeKB's own browser policy plus the storage address, so that the web page can upload zips. | Left out: the browser blocks zip upload on the web page; everything else works. A wider policy weakens the page's protection against injected scripts. |
 | `AWS_ACCESS_KEY_ID` | The key ID CodeKB signs every request with. | Must equal `BRIDGE_ACCESS_KEY_ID` and the SeaweedFS identity, or every call gets 403. |
 | `AWS_SECRET_ACCESS_KEY` | The matching secret (`BRIDGE_SECRETS_DIR/bridge_secret_access_key`). | Same as above. |
 | `AWS_REGION` | A region for clients that need one. | None locally; keep `us-east-1`. |
@@ -251,16 +342,20 @@ for the bundled stack.
 | `CODEKB_S3_VECTORS_INDEX` | Vector index name. | Must equal `BRIDGE_VECTOR_INDEX`. |
 | `CODEKB_S3_VECTORS_REGION` | Region for the vector client. | Keep `us-east-1`. |
 | `CODEKB_ALLOWED_GIT_HOSTS` | Hosts CodeKB may clone from. | Required: CodeKB refuses every Git URL when it is empty. |
-| `CODEKB_BEDROCK_MODEL_ID` | Model ID CodeKB sends. | Must be a key in `BRIDGE_MODEL_MAP`, or every model call gets 400. |
+| `CODEKB_GITHUB_CUSTOM_HOST`, `CODEKB_GITLAB_CUSTOM_HOST`, `CODEKB_BITBUCKET_CUSTOM_HOST` | With `compose.gitea.yaml`, one of them is `http://gitea.internal`: Gitea takes that service's place. | That service's own site cannot be used with a token meanwhile. Delete a token saved for it earlier: testing it on the page would send it to your Gitea. |
+| `CODEKB_GIT_CREDENTIALS_PROVIDERS` | Services you can save a token for (CodeKB's default is `github`). | Without the service you chose, the page does not offer it. |
+| `CODEKB_ALLOW_PRIVATE_GIT_ADDRESSES` | `true` with `compose.gitea.yaml`: the proxy has a private address. | Applies to every host in `CODEKB_ALLOWED_GIT_HOSTS`: list only hosts you trust. |
+| `CODEKB_BEDROCK_MODEL_ID` | The model for everything CodeKB does. | Must be a key in `BRIDGE_MODEL_MAP`, or every model call gets 400. |
+| `CODEKB_SUMMARIZATION_MODEL_ID`, `CODEKB_BUSINESS_CONTEXT_MODEL_ID`, `CODEKB_CHAT_MODEL_ID`, `CODEKB_OVERVIEW_MODEL_ID` | Another model for one kind of work (optional). | Same as above. |
 | `CODEKB_BEDROCK_REGION` | Region for the model client. | Keep `us-east-1`. |
 | `CODEKB_BEDROCK_READ_TIMEOUT` | Seconds CodeKB waits for one model response (its default is 1800). | Too low: long summaries time out, and the bridge keeps the reservation for each. |
 | `CODEKB_SUMMARIZATION_CONCURRENCY` | Parallel summarisation calls (CodeKB default 40). | Above `BRIDGE_MAX_CONCURRENCY` the extra calls just wait at the bridge. |
-| `CODEKB_LLM_STARTUP_CHECK` | CodeKB checks its model settings once at startup. | Off: a wrong model map shows up only at the first analysis. On costs one small model call per start. |
+| `CODEKB_LLM_STARTUP_CHECK` | CodeKB checks its model settings once at startup. | Off: a wrong model map shows up only at the first analysis. On costs a small model call per start for each kind of work that is switched on and has settings of its own. |
 | `CODEKB_REQUIRE_AUTHENTICATION` | Off: CodeKB's login supports only Amazon Cognito, which does not exist locally. | Off means anyone who can reach CodeKB's port can use it as any user. Bind CodeKB to 127.0.0.1 on a machine only you use. |
 | `CODEKB_REQUIRE_AUTHORIZATION` | Off, for the same reason. | Same as above. |
 | `CODEKB_BEDROCK_GUARDRAIL_ENABLED` | Off: Bedrock Guardrails does not exist outside AWS. | CodeKB's secret and personal-data filtering is gone. The bridge redacts common secret formats instead; personal data is **not** filtered (see [security.md](security.md)). |
-| `CODEKB_AGENT_HOPPER_ENABLED` | Off: agent chat uses an API this release does not emulate. | On: those pages fail. They use `Converse`, which the bridge does not serve (the call is refused and listed in `unknown_ops` of `/_bridge/stats`). |
-| `CODEKB_OVERVIEW_GENERATION_ENABLED` | Off, for the same reason. | Same as above. |
+| `CODEKB_AGENT_HOPPER_ENABLED` | On: agent chat works through the bridge. See [Chat and overviews](#chat-and-overviews). | `false` hides the chat. |
+| `CODEKB_OVERVIEW_GENERATION_ENABLED` | On: overviews are generated when you ask for one on the web page. | `false` hides the button. |
 | `OTEL_LOGS_EXPORTER` | `none`: logs to stdout only (CodeKB requires a value). | Another exporter tries to send logs elsewhere. |
 | `OTEL_SERVICE_NAME` | Service name in logs. | Cosmetic. |
 | `CODEKB_LOG_LEVEL` | CodeKB's log level. | Cosmetic. |

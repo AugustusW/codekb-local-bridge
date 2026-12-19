@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.4.0 (2026-12-19)
+
+- Agent chat and overviews work: the bridge serves Bedrock's `Converse` and `ConverseStream`.
+  Requests are translated to the Claude Messages API with the same redaction and token limits,
+  and forwarded unchanged with the `bedrock` backend (not tested against real AWS). With the
+  `batch` backend they use the Claude API directly, at full price.
+- New settings `BRIDGE_CONVERSE_CONCURRENCY` (4) and `BRIDGE_CONVERSE_CACHE` (`on`), and
+  `bedrock.converse.*` counters in `/_bridge/stats`.
+- `examples/codekb.env.example` switches both features on.
+- Zip upload on CodeKB's web page works. The storage has a second name, `storage.localhost`, that the
+  browser can reach, and `examples/codekb.env.example` sets `CODEKB_SECURITY_CSP` to allow it.
+  `scripts/preflight.sh` says whether it is on.
+- Private GitHub repositories by URL: `compose.kms.yaml` lets the bridge stand in for AWS KMS, which
+  CodeKB uses to encrypt saved Git tokens. Off by default. New settings `BRIDGE_KMS_KEY_FILE` and
+  `BRIDGE_KMS_KEY_ARN`, counters `kms.*`, a preflight check, and the library `cryptography`.
+- Repositories on your own Gitea by URL: `compose.gitea.yaml` adds an nginx that takes the place of GitHub,
+  GitLab or Bitbucket for CodeKB, read only. Off by default. New settings `GITEA_URL` and `GITEA_CA_FILE`, a
+  preflight check, and a certificate that `scripts/init_storage.sh` creates (for everybody; without
+  `compose.gitea.yaml` nothing uses it).
+- The example files use Claude Sonnet 5.5, named the same on both sides. Before, CodeKB was told
+  Opus 4.6 while Haiku 5.5 answered, so CodeKB recorded the wrong model. The bridge now logs a
+  warning at startup when `BRIDGE_MODEL_MAP` does that. README: "Choosing the model".
+- `scripts/preflight.sh` also checks models set for one feature (`CODEKB_CHAT_MODEL_ID` and the like).
+- New `scripts/backup.sh` and `scripts/restore.sh` for all three volumes. The old instructions left
+  out `storage_data`, so spaces, overviews and hyperspaces could not be restored.
+- Fixed: an analysis answer cut off by the Claude API was returned as complete; it is now an error,
+  which CodeKB can retry.
+- Fixed: request fields named like Python SDK arguments (`extra_body`, `timeout`) acted as such,
+  so a client could get past `BRIDGE_MAX_TOKENS_CAP`. They are sent as ordinary fields.
+- Stopping the bridge cuts running requests after 3 seconds and settles chat answers in the
+  ledger. Before, Docker killed it after 10 seconds.
+- **Upgrading:**
+  - A `codekb.env` of your own keeps chat and overviews off until you copy those two lines.
+  - For zip upload on the web page, copy the `AWS_ENDPOINT_URL_S3` and
+    `CODEKB_SECURITY_CSP` lines. Your old `AWS_ENDPOINT_URL_S3` keeps working for everything else.
+  - For private GitHub repositories, follow README, "Private GitHub repositories": a new key file,
+    `COMPOSE_FILE` in `.env`, and two lines in your `codekb.env`.
+  - For your own Gitea, follow README, "Repositories on your own Gitea": run `scripts/init_storage.sh`
+    before you add `compose.gitea.yaml` to `COMPOSE_FILE`.
+  - Your own files keep their model; a `BRIDGE_MODEL_MAP` copied from the old example now logs the
+    warning at every start. `scripts/analyze_zip.sh` and `scripts/e2e.sh` take the model
+    from `examples/codekb.env.example`, so add
+    `"us.anthropic.claude-sonnet-5-5":"claude-sonnet-5-5"` to `BRIDGE_MODEL_MAP` before using them.
+    Sonnet 5.5 costs 20 times as much per token as Haiku 5.5 (4 times for prompts over 100,000
+    tokens): check your limits first.
+
 ## 0.3.0 (2026-12-19)
 
 - Linux hosts (x86_64 and arm64):

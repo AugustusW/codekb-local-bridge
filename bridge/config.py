@@ -4,7 +4,7 @@ import json
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from .errors import ConfigError
@@ -55,12 +55,16 @@ class Settings:
     bedrock_session_token: str | None = None
     bedrock_bearer_token: str | None = None
     bedrock_read_timeout: float = 1800.0
+    converse_concurrency: int = 4
+    converse_cache: bool = True
     batch_window_seconds: float = 5.0
     batch_max_wait_seconds: float = 60.0
     batch_poll_seconds: float = 30.0
     batch_max_requests: int = 10000
     batch_result_ttl_seconds: float = 120.0
     batch_delete_after_read: bool = True
+    kms_key: bytes | None = field(default=None, repr=False)
+    kms_key_arn: str | None = None
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -132,6 +136,15 @@ def _batch_settings(env: Mapping[str, str]) -> dict:
     }
 
 
+def _on_off(env: Mapping[str, str], name: str, default: bool) -> bool:
+    raw = env.get(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw not in ("on", "off"):
+        raise ConfigError(f"{name} must be on or off, got {raw!r}")
+    return raw == "on"
+
+
 def _list(env: Mapping[str, str], name: str, default: tuple[str, ...] = ()) -> tuple[str, ...]:
     raw = env.get(name, "")
     if not raw.strip():
@@ -155,6 +168,30 @@ def _optional_secret_file(env: Mapping[str, str], name: str) -> str | None:
     if not env.get(name, "").strip():
         return None
     return _read_secret_file(env, name)
+
+
+def _kms_settings(env: Mapping[str, str]) -> dict:
+    """The local master key for the emulated KMS; off unless both settings are there."""
+    names = ("BRIDGE_KMS_KEY_FILE", "BRIDGE_KMS_KEY_ARN")
+    given = [n for n in names if env.get(n, "").strip()]
+    if not given:
+        return {}
+    if len(given) == 1:
+        missing = names[1] if given[0] == names[0] else names[0]
+        raise ConfigError(f"{given[0]} is set but {missing} is not set; see compose.kms.yaml")
+    try:
+        text = _read_secret_file(env, "BRIDGE_KMS_KEY_FILE")
+    except ConfigError as e:
+        raise ConfigError(
+            f"{e}. Run scripts/init_storage.sh to create the key; with the bedrock backend, "
+            "name compose.kms.yaml after compose.bedrock.yaml"
+        ) from None
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", text):
+        raise ConfigError("BRIDGE_KMS_KEY_FILE must hold exactly 64 hexadecimal digits")
+    arn = env["BRIDGE_KMS_KEY_ARN"].strip()
+    if not re.fullmatch(r"arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key/[A-Za-z0-9-]+", arn):
+        raise ConfigError("BRIDGE_KMS_KEY_ARN must look like arn:aws:kms:us-east-1:000000000000:key/<name>")
+    return {"kms_key": bytes.fromhex(text), "kms_key_arn": arn}
 
 
 def _bedrock_endpoint(env: Mapping[str, str], region: str) -> str:
@@ -274,6 +311,9 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         daily_token_limit=_int(env, "BRIDGE_DAILY_TOKEN_LIMIT", 2_000_000, minimum=1),
         total_token_limit=_int(env, "BRIDGE_TOTAL_TOKEN_LIMIT", 0),
         max_concurrency=_int(env, "BRIDGE_MAX_CONCURRENCY", 8, minimum=1),
+        converse_concurrency=_int(env, "BRIDGE_CONVERSE_CONCURRENCY", 4, minimum=1),
+        converse_cache=_on_off(env, "BRIDGE_CONVERSE_CACHE", True),
         redaction=env.get("BRIDGE_REDACTION", "").strip().lower() != "off",
+        **_kms_settings(env),
         **extra,
     )

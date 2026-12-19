@@ -23,7 +23,7 @@ Commands run from the repository root. Tested on macOS with Docker Desktop only.
 - **These delete data:** `docker compose down -v`, `docker volume rm` of one of the volumes, and
   Docker Desktop's *Reset to factory defaults*, *Clean / Purge data* or uninstall.
   `docker compose down` (without `-v`), `stop` and restarts keep it.
-- **There is no backup.** Make one by hand if you need it (below).
+- **Nothing is backed up automatically.** See [Backup and restore](#backup-and-restore).
 
 ## Start and stop
 
@@ -77,6 +77,22 @@ A signed request to `/_bridge/stats`. It returns:
 - `unknown_ops`: calls the bridge does not serve, since the bridge started. Anything here means
   CodeKB used an API this release does not cover.
 
+### Chat and overview counters
+
+| Counter | Meaning |
+|---|---|
+| `bedrock.converse.claude` | Requests the Claude API accepted. |
+| `bedrock.converse.forward` | Requests Amazon Bedrock accepted (`bedrock` backend). |
+| `bedrock.converse.tokens.<kind>` | Tokens of complete answers: `input`, `output`, `cache_read`, `cache_write`. Their prices differ; the ledger only has the sum. |
+| `bedrock.converse.budget_refused` | Refused at a token limit. |
+| `bedrock.converse.disconnected` | The client left before the answer was complete. |
+| `bedrock.converse.error.<kind or status>` | Failed requests, by kind, or by HTTP status for answers from Amazon Bedrock. |
+| `bedrock.converse.unknown.<type>` | Events or content the bridge does not know and left out. Anything here is worth an issue. |
+| `bedrock.converse.ledger_error` | The usage could not be written; the reservation stays. |
+| `bedrock.converse.forward_no_guardrail`, `forward_no_usage`, `forward_unreadable` | `bedrock` backend: sent without a guardrail; no usage in the answer, reservation kept; a message the bridge could not read (forwarded all the same). |
+
+With nothing running, `usage.reserved` holds only the requests whose outcome is unknown.
+
 ### Bedrock backend counters
 
 With `BRIDGE_LLM_BACKEND=bedrock` (not tested against real AWS):
@@ -89,6 +105,13 @@ With `BRIDGE_LLM_BACKEND=bedrock` (not tested against real AWS):
 | `bedrock.invoke.forward_no_usage` | A 2xx answer without token usage; its whole reservation was kept | If it keeps rising, the ledger runs high and limits are reached early |
 | `bedrock.invoke.forward_no_guardrail` | Requests forwarded without a guardrail header | Turn on CodeKB's Bedrock guardrail |
 | `bedrock.invoke.budget_refused` | Refused by the bridge's token limits | Limits |
+
+### KMS counters
+
+With `compose.kms.yaml`, `kms.<operation>.<result>`: the operation is `GenerateDataKey` (a token is
+saved), `Decrypt` (a token is read), `DescribeKey` or `other`; the result is `ok` or the error code.
+`kms.Decrypt.InvalidCiphertextException` means a saved token cannot be read, usually because
+`bridge_kms_key` was replaced; the log then names the fingerprints of both keys.
 
 ### Batch backend counters
 
@@ -133,26 +156,64 @@ To go back to the Claude API: run `docker compose up -d --force-recreate bridge`
 `-f compose.bedrock.yaml` (a plain restart keeps the old secret mounts). The usage ledger is the
 same for both.
 
-## Backup and restore (manual)
+## Turning the emulated KMS off
 
-Vectors are derived data: losing them costs a re-analysis, and paying the model again. Back up
-if that cost matters.
+1. Put the `#` back before `AWS_ENDPOINT_URL_KMS` and `CODEKB_GIT_CREDENTIALS_KMS_KEY_ARN` in
+   `codekb.env`.
+2. Take `compose.kms.yaml` out of `COMPOSE_FILE` in `.env` (or out of your `-f` options).
+3. Run `docker compose up -d --force-recreate bridge`, then `docker compose --profile codekb up -d`.
+   A plain restart keeps the old settings.
+
+Public repositories and zip uploads keep working. Keep `bridge_kms_key`: when you turn it on again,
+saved tokens can be read again.
+
+**A lost or replaced `bridge_kms_key`.** CodeKB then cannot decrypt the saved token. Save the token again
+on the **Git credentials** page; nothing else depends on the key. If you put the old file back instead,
+run `docker compose up -d --force-recreate bridge`: the bridge reads it only when it starts.
+
+## Turning the Gitea proxy off
+
+1. Delete the Gitea token on CodeKB's **Git credentials** page. Do this first: once the address is gone,
+   testing the saved token there would send it to the real service.
+2. In `codekb.env`, remove the `CODEKB_*_CUSTOM_HOST` line and `CODEKB_ALLOW_PRIVATE_GIT_ADDRESSES`, and take
+   `gitea.internal` out of `CODEKB_ALLOWED_GIT_HOSTS`.
+3. Take `compose.gitea.yaml` out of `COMPOSE_FILE` in `.env`.
+4. Run `docker compose --profile codekb up -d --remove-orphans`.
+
+Spaces made from Gitea stay and can be searched; they cannot be refreshed.
+
+**The certificate** lasts ten years. `scripts/preflight.sh` says when fewer than 30 days are left;
+`scripts/init_storage.sh` then makes a new one. Load it with
+`docker compose --profile codekb up -d --force-recreate gitea-proxy codekb`.
+
+## Backup and restore
+
+Wait until no analysis or overview is running, and stop a CodeKB container you started by hand
+(`docker stop <name>`). Then, in this repository:
 
 ```sh
-# vectors
-docker compose exec -T pgvector pg_dump -U bridge bridge > vectors.sql
-# usage ledger (consistent copy while running)
-docker compose exec -T -u bridge bridge python -c "import sqlite3; s=sqlite3.connect('/state/usage.sqlite3'); d=sqlite3.connect('/state/usage-backup.sqlite3'); s.backup(d); d.close()"
-docker compose cp bridge:/state/usage-backup.sqlite3 ./usage.sqlite3
-docker compose exec -T -u bridge bridge rm /state/usage-backup.sqlite3
+scripts/backup.sh                                          # or: scripts/backup.sh /other/disk
+scripts/restore.sh ~/codekb-backup/20261219-101500         # the path backup.sh printed
 ```
 
-`-u bridge` matters: `docker compose exec` runs as root, and in the bridge container root has
-no right to write files owned by the bridge user (the container drops `DAC_OVERRIDE`).
+`backup.sh` stops the stack, writes one archive for each of the three volumes, checks them and starts
+again what was running. It prints `backup: <directory>` only if all three are good; a directory
+ending in `.partial` is an unfinished backup. The archives are compressed copies of the volumes, so
+make sure the disk has room. They hold your source code, unencrypted.
 
-Restore vectors into an empty database with
-`docker compose exec -T pgvector psql -U bridge bridge < vectors.sql`. The restore was not
-tested for this release.
+`restore.sh` **replaces the data in all three volumes**. It checks the archives first and asks before
+it deletes anything. Restore with the same version of this repository that made the backup.
+It keeps your containers and their settings, and starts again only what was running. On a new machine
+start the stack once first (`docker compose up -d`), so that the volumes exist.
+
+Not in the backup:
+
+- `.env.bridge`, `codekb.env` and the secrets directory (`~/.config/codekb-bridge` or your
+  `BRIDGE_SECRETS_DIR`). Keep a private copy; it holds your API key. The database password is stored
+  inside `pgvector_data`, so on a new machine copy the old secrets back **before** running
+  `scripts/init_storage.sh`, which creates new ones only where none exist. The same goes for
+  `bridge_kms_key`: without the old one, GitHub tokens in the backup cannot be read.
+- The models of the optional Ollama container (`ollama_data`); pull them again.
 
 ## Removing everything
 

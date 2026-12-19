@@ -22,6 +22,7 @@ if [ "${CI:-}" != "true" ] && [ "${CI_STACK_ALLOW:-}" != "1" ]; then
   exit 2
 fi
 PROJECT="${CI_STACK_PROJECT:-codekb-ci-$$-$RANDOM}"
+GITEA_IMAGE="${CI_GITEA_IMAGE:-gitea/gitea:28.5.0}"
 if [ "$(printf '%s' "$PROJECT" | tr '[:upper:]' '[:lower:]')" = "codekb-bridge" ]; then
   echo "refusing to run: project name codekb-bridge is the regular stack" >&2
   exit 2
@@ -44,6 +45,10 @@ export BRIDGE_PORT STORAGE_PORT
 
 cleanup() {
   status=$?
+  if [ -n "$(docker ps -aq --filter "name=^$PROJECT-gitea$")" ]; then
+    [ "$status" -eq 0 ] || docker logs --tail 40 "$PROJECT-gitea" || true
+    docker rm -f -v "$PROJECT-gitea" >/dev/null || true  # first: it holds the network open
+  fi
   if [ -d "$WORK/repo" ]; then
     if [ "$status" -ne 0 ]; then
       (cd "$WORK/repo" && docker compose --profile ollama ps -a && docker compose --profile ollama logs --no-color --tail 80) || true
@@ -97,7 +102,7 @@ bash scripts/init_storage.sh
 set_env codekb.env AWS_SECRET_ACCESS_KEY "$(tr -d '\n' < "$BRIDGE_SECRETS_DIR/bridge_secret_access_key")"
 
 BUCKET="$(sed -n 's/^CODEKB_S3_BUCKET=//p' codekb.env | tail -1)"
-grep -q "$BUCKET.storage" compose.yaml || fail "compose.yaml has no network alias $BUCKET.storage for CODEKB_S3_BUCKET=$BUCKET"
+grep -q "$BUCKET.storage.localhost" compose.yaml || fail "compose.yaml has no network alias $BUCKET.storage.localhost for CODEKB_S3_BUCKET=$BUCKET"
 
 # The embedding model must be there before the bridge starts: its start-up check needs it.
 docker compose --profile ollama up -d ollama
@@ -160,12 +165,72 @@ except botocore.exceptions.ClientError as e:
 [ "$probe" = "403" ] || fail "storage answered a wrong key with $probe, expected 403"
 pass "storage refuses a wrong key"
 
+# What the browser does on CodeKB's upload page: ask for permission (CORS), then PUT to a URL
+# CodeKB signed for {bucket}.storage.localhost, at the port published on this machine.
+upload_host="$BUCKET.storage.localhost:$STORAGE_PORT"
+upload_url="$(docker run --rm --entrypoint python3 --env-file codekb.env "$CODEKB_IMAGE" -c '
+import boto3, sys
+from botocore.config import Config
+c = boto3.client("s3", endpoint_url=sys.argv[1], region_name="us-east-1", config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}))
+print(c.generate_presigned_url("put_object", Params={"Bucket": sys.argv[2], "Key": "uploads/ci/source.zip", "ContentType": "application/zip"}))
+' "http://storage.localhost:$STORAGE_PORT" "$BUCKET")"
+case "$upload_url" in "http://$upload_host/uploads/"*) ;; *) fail "unexpected upload host in the signed URL" ;; esac
+to_storage=(curl -sS -o /dev/null --noproxy '*' --resolve "$upload_host:127.0.0.1" -H 'Origin: http://127.0.0.1:8000')
+cors="$("${to_storage[@]}" -D - -X OPTIONS -H 'Access-Control-Request-Method: PUT' -H 'Access-Control-Request-Headers: content-type' "$upload_url")"
+grep -Eiq '^access-control-allow-origin: (\*|http://127\.0\.0\.1:8000)' <<<"$cors" || fail "storage does not allow the upload page's origin"
+grep -Eiq '^access-control-allow-methods:.*(PUT|\*)' <<<"$cors" || fail "storage does not allow PUT from the upload page"
+[ "$("${to_storage[@]}" -w '%{http_code}' -X PUT -H 'Content-Type: application/zip' --data-binary x "$upload_url")" = 200 ] || fail "upload to the signed URL failed"
+# The signature comes last in the URL: change its final digit to a different one.
+case "$upload_url" in *0) changed_url="${upload_url%?}1" ;; *) changed_url="${upload_url%?}0" ;; esac
+[ "$("${to_storage[@]}" -w '%{http_code}' -X PUT -H 'Content-Type: application/zip' --data-binary x "$changed_url")" = 403 ] || fail "storage accepted a changed signature"
+pass "upload from the web page's origin to a signed URL"
+
 # The ledger commands in docs/operations.md: exec defaults to root, which cannot write here.
 docker compose exec -T -u bridge bridge python -c "import sqlite3; c=sqlite3.connect('/state/usage.sqlite3'); print(c.execute(\"UPDATE usage SET state='released' WHERE state='reserved'\").rowcount); c.commit()" >/dev/null \
   || fail "ledger release command (docs/operations.md) failed"
-docker compose exec -T -u bridge bridge python -c "import sqlite3; s=sqlite3.connect('/state/usage.sqlite3'); d=sqlite3.connect('/state/usage-backup.sqlite3'); s.backup(d); d.close()" \
-  && docker compose exec -T -u bridge bridge rm /state/usage-backup.sqlite3 \
-  || fail "ledger backup command (docs/operations.md) failed"
 pass "ledger commands work as the bridge user"
+
+# Backup, change the ledger, restore: the change must be gone and everything must come up again.
+rows() { docker compose exec -T -u bridge bridge python -c "import sqlite3; print(sqlite3.connect('/state/usage.sqlite3').execute('SELECT count(*) FROM usage').fetchone()[0])"; }
+before="$(rows)"
+bak="$(mktemp -d "$WORK/backup.XXXXXX")"
+bash scripts/backup.sh "$bak" || fail "backup.sh failed"
+docker compose exec -T -u bridge bridge python -c "import sqlite3; c=sqlite3.connect('/state/usage.sqlite3'); c.execute(\"INSERT INTO usage (day,tokens,state) VALUES ('2000-01-01',1,'settled')\"); c.commit()"
+[ "$(rows)" = "$((before + 1))" ] || fail "could not change the ledger"
+bash scripts/restore.sh "$bak"/* --yes || fail "restore.sh failed"
+[ "$(rows)" = "$before" ] || fail "the restore did not bring the ledger back"
+bash scripts/preflight.sh codekb.env 2>&1 | grep '^All checks passed\.' || fail "preflight after the restore did not pass"
+pass "backup and restore"
+
+# Everything above ran on the default stack. Now with compose.kms.yaml (private GitHub repositories).
+export COMPOSE_FILE=compose.yaml:compose.kms.yaml
+docker compose up -d --wait bridge || fail "bridge does not start with compose.kms.yaml"
+set_env codekb.env AWS_ENDPOINT_URL_KMS http://bridge:8787
+set_env codekb.env CODEKB_GIT_CREDENTIALS_KMS_KEY_ARN arn:aws:kms:us-east-1:000000000000:key/codekb-git-credentials
+out="$(bash scripts/preflight.sh codekb.env 2>&1)" || true
+echo "$out"
+grep '^PASS  Git tokens (KMS)' <<<"$out" >/dev/null || fail "preflight with compose.kms.yaml did not pass the KMS check"
+grep '^All checks passed\.' <<<"$out" >/dev/null || fail "preflight with compose.kms.yaml did not pass"
+pass "emulated KMS"
+
+# The proxy for a Gitea server: first its rules against a fake one, then a real, empty Gitea as
+# CodeKB would reach it. On Linux this also shows that each container can read its own files.
+python3 tests/gitea_proxy_check.py || fail "gitea_proxy_check.py"
+export COMPOSE_FILE=compose.yaml:compose.kms.yaml:compose.gitea.yaml GITEA_URL=http://throwaway-gitea:3000
+docker run -d --name "$PROJECT-gitea" --network "${PROJECT}_front" --network-alias throwaway-gitea \
+  -e GITEA__security__INSTALL_LOCK=true -e GITEA__database__DB_TYPE=sqlite3 "$GITEA_IMAGE" >/dev/null
+docker compose up -d --wait gitea-proxy || fail "gitea-proxy does not start"
+set_env codekb.env CODEKB_BITBUCKET_CUSTOM_HOST http://gitea.internal
+set_env codekb.env CODEKB_GIT_CREDENTIALS_PROVIDERS github,bitbucket
+set_env codekb.env CODEKB_ALLOWED_GIT_HOSTS github.com,gitea.internal
+set_env codekb.env CODEKB_ALLOW_PRIVATE_GIT_ADDRESSES true
+for _ in $(seq 30); do
+  out="$(bash scripts/preflight.sh codekb.env 2>&1)" && break
+  sleep 2  # Gitea is still creating its database
+done
+echo "$out"
+grep '^PASS  Gitea' <<<"$out" >/dev/null || fail "preflight with compose.gitea.yaml did not pass the Gitea check"
+grep '^All checks passed\.' <<<"$out" >/dev/null || fail "preflight with compose.gitea.yaml did not pass"
+pass "Gitea through the proxy"
 
 echo "All stack checks passed."

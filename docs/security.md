@@ -23,7 +23,10 @@ CodeKB container
   ├─ vectors ────────→ bridge ──→ pgvector container
   └─ files ──────────→ SeaweedFS container (not through the bridge)
 
-CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
+CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS). If you saved a GitHub
+token, CodeKB sends it to GitHub; it does not go through the bridge.
+
+With compose.gitea.yaml:  CodeKB ─→ gitea-proxy (nginx) ─→ your Gitea (GITEA_URL)
 ```
 
 - **With the `bedrock` backend** (not tested against real AWS) model calls go to Amazon Bedrock
@@ -35,13 +38,15 @@ CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
   guardrail.
 - **With the `batch` backend** prompts are redacted the same way and sent as a Message Batch.
   Anthropic stores each batch's prompts and results until the batch is deleted, at most 29
-  days. The bridge deletes each batch once it has read the results
+  days. Chat and overviews are not batched. The bridge deletes each batch once it has read the results
   (`BRIDGE_BATCH_DELETE_AFTER_READ=true`, the default); with `false` they stay for 29 days. A
   batch the bridge gave up on, or lost to a restart, is not deleted: delete it in the Claude
   Console. **Batches are not covered by zero data retention**, even on an account that has it.
 - **Sent to Anthropic:** the prompts CodeKB builds, which contain source code, file paths and
   CodeKB's own instructions, after redaction. Anthropic's data retention terms for your account
   apply.
+  With chat and overviews that includes your questions, the conversation so far and the code the
+  agent looks up. They are redacted in the same way; personal data you type is **not** filtered.
 - **Sent to your Ollama endpoints:** the text to embed (summaries and search queries). If an
   endpoint is another machine, that text crosses your network unencrypted (plain HTTP).
 - **Stays in Docker volumes on this machine:** vectors and their metadata (`pgvector_data`),
@@ -55,18 +60,28 @@ CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
 |---|---|---|
 | Ports bound to `127.0.0.1` only (bridge 8787, storage 8333); pgvector publishes no port and sits on an internal network | Other machines on your network reaching the bridge, storage or database | Anything running on this machine |
 | SigV4 signature check with a key pair shared only by the bridge and CodeKB | Web pages in your browser and local programs without the key from spending your Claude credit through the bridge (binding to localhost alone does not stop a browser) | A program that can read the secret file or `codekb.env` |
-| `Host` header allowlist, no CORS headers, JSON-only `Content-Type` | DNS-rebinding and browser cross-origin tricks | Same as above |
+| On the bridge: `Host` header allowlist, no CORS headers, JSON-only `Content-Type` | DNS-rebinding and browser cross-origin tricks | Same as above |
+| Signature check on the storage (SeaweedFS), with the same key pair | Reading or writing CodeKB's files without the key. The storage answers CORS requests from any web page, which zip upload needs, so the signature is the only check | A page or program that has a signed URL, until the URL expires (1 hour for uploads) |
 | Model allowlist (`BRIDGE_MODEL_MAP`) and `max_tokens` cap | Calls to models you did not choose; unbounded single requests | Many requests within the limits |
 | Daily and total token limits, with reservation before sending | Runaway spending past the limits | Spending up to the limits |
 | Secret redaction: 33 token patterns (28 copied or adapted from detect-secrets 1.5.0, 5 of the bridge's own for newer formats) plus private key blocks | Common credentials in your code reaching the model | Secrets in formats it does not know; personal data |
 | Claude API key read from a 0600 file mounted as a compose secret; `ANTHROPIC_API_KEY` refused | The key showing in `docker inspect`, process listings or the repository | Anyone with read access to the file |
 | `bedrock` backend: AWS credential read from a 0600 file; `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and `AWS_BEARER_TOKEN_BEDROCK` refused; https only (plain http only to 127.0.0.1, localhost or ::1); no redirects, no proxy settings from the environment | The credential showing in `docker inspect`, travelling in clear text, or following a redirect to another host | Anyone with read access to the file; what the credential is allowed to do in AWS |
+| Saved GitHub tokens are sealed by CodeKB (AES-256-GCM) with data keys wrapped by `bridge_kms_key`, a 0600 file outside the storage (`compose.kms.yaml` only) | Reading a token from a copy of the storage volume or a backup | A program that can read your home directory: it gets the key and the sealed token. This is not AWS KMS: no key rotation, no audit log, no hardware protection |
+| Gitea proxy (`compose.gitea.yaml` only): a list of allowed requests (two API reads, `git fetch`), no host port, its own key in a 0600 file; https to your Gitea is verified; the logs hold no token | CodeKB, or something that takes it over, using the proxy to push or to reach the rest of Gitea's API | A token used against your Gitea directly, without the proxy. What a token may do is decided in Gitea |
 
 ## Risks that remain
 
 - **CodeKB has no login here.** Its login supports only Amazon Cognito, so it is turned off:
   anyone who can reach CodeKB's port can use it as any user. Publish CodeKB's port on
-  `127.0.0.1` only, on a machine only you use.
+  `127.0.0.1` only, on a machine only you use. With a saved GitHub token they can also analyse and read
+  every private repository the token reaches, so give the token as few repositories as possible.
+- **A Gitea token with `read:repository` reads everything its account can see.** Use an account of its own
+  that sees only the repositories you want to analyse.
+- **Between CodeKB and the Gitea proxy, the token check is plain HTTP** inside the compose network; Git itself
+  uses https. With an `http://` `GITEA_URL` on another machine, the token crosses your network unencrypted.
+- **`CODEKB_ALLOW_PRIVATE_GIT_ADDRESSES=true` applies to every allowed Git host**, not only to Gitea:
+  CodeKB no longer refuses one of them when its name points into your network.
 - **Redaction knows only the formats it was given.** A custom token format, a password in a
   plain variable, or a secret split across lines may reach the model.
 - **Personal data is not filtered.** CodeKB's Bedrock Guardrails filtering does not exist outside
@@ -79,7 +94,7 @@ CodeKB itself clones the Git URL you give it (from CODEKB_ALLOWED_GIT_HOSTS).
 - **Batch prompts and results are stored at Anthropic** until deleted (at most 29 days), and
   batches are not covered by zero data retention.
 - **AWS permissions for the `bedrock` backend are yours to limit.** Give the credential only
-  `bedrock:InvokeModel`, on the inference profiles in `BRIDGE_MODEL_MAP` and the foundation
+  `bedrock:InvokeModel` (and `bedrock:InvokeModelWithResponseStream` for chat and overviews), on the inference profiles in `BRIDGE_MODEL_MAP` and the foundation
   models behind them (a cross-region profile needs both, in every region it routes to). This
   advice is not tested against real AWS.
 - **Secret files and container users.** Compose file secrets keep the host file's owner and

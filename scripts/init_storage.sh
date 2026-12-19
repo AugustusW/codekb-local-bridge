@@ -15,7 +15,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 BUCKET="${1:-codekb-files}"
-SECRETS_DIR="${BRIDGE_SECRETS_DIR:-$HOME/.config/codekb-bridge}"
+# shellcheck source=compose_network.sh
+. "$ROOT/scripts/compose_network.sh"
+SECRETS_DIR="$(bridge_secrets_dir)"
 [ -f .env.bridge ] || { echo "Missing .env.bridge (copy examples/bridge.env.example)" >&2; exit 1; }
 ACCESS_KEY_ID="$(sed -n 's/^BRIDGE_ACCESS_KEY_ID=//p' .env.bridge | tail -1)"
 [ -n "$ACCESS_KEY_ID" ] || { echo "BRIDGE_ACCESS_KEY_ID is not set in .env.bridge" >&2; exit 1; }
@@ -34,6 +36,12 @@ if [ ! -s "$SECRETS_DIR/pg_password" ]; then
   new_secret > "$SECRETS_DIR/pg_password"
   echo "created $SECRETS_DIR/pg_password"
 fi
+# Master key for the emulated KMS, used only with compose.kms.yaml. Never replaced: Git tokens
+# saved with it could not be read any more.
+if [ ! -s "$SECRETS_DIR/bridge_kms_key" ]; then
+  openssl rand -hex 32 > "$SECRETS_DIR/bridge_kms_key"
+  echo "created $SECRETS_DIR/bridge_kms_key"
+fi
 PG_PASSWORD="$(tr -d '\n' < "$SECRETS_DIR/pg_password")"
 printf 'pgvector:5432:bridge:bridge:%s\n' "$PG_PASSWORD" > "$SECRETS_DIR/pgpass"
 
@@ -48,6 +56,9 @@ print(json.dumps({"identities": [{
 }]}, indent=2))
 PY
 chmod 600 "$SECRETS_DIR"/*
+# After the chmod: two of its files must stay readable for CodeKB. Used only with compose.gitea.yaml.
+bash "$ROOT/scripts/gitea_cert.sh" "$SECRETS_DIR" \
+  || echo "note: no certificate for compose.gitea.yaml; everything else works without it" >&2
 
 # compose.bedrock.yaml selects the backend, not .env.bridge, so a set BRIDGE_BEDROCK_SECRET_PATH
 # or an existing default credential file also means bedrock.

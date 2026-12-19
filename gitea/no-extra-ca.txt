@@ -1,0 +1,1 @@
+# Empty on purpose. To trust a private authority, set GITEA_CA_FILE in .env to your own PEM file.

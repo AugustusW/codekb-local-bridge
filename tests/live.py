@@ -17,8 +17,8 @@ def free_port() -> int:
 
 
 @contextlib.contextmanager
-def serve(app, port: int):
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+def serve(app, port: int, **config):
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", **config))
     t = threading.Thread(target=server.run, daemon=True)
     t.start()
     deadline = time.time() + 15

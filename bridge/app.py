@@ -13,8 +13,11 @@ from fastapi.responses import JSONResponse
 
 from .bedrock_routes import register_bedrock_routes
 from .config import Settings
+from .converse_routes import register_converse_routes, wait_for_runs
 from .errors import AwsError, aws_error_response
 from .health import now_iso, register_health_routes, startup_checks
+from .kms_routes import register_kms_routes
+from .limits import renamed_models
 from .vectors.routes import register_vector_routes
 
 logger = logging.getLogger("bridge")
@@ -29,6 +32,7 @@ def create_app(
     ledger=None,
     embedder=None,
     llm=None,
+    converse_llm=None,
     now: Callable[[], float] = time.time,
     run_startup_checks: bool = False,
     http_clients: tuple = (),
@@ -46,8 +50,11 @@ def create_app(
         try:
             yield
         finally:
-            if hasattr(llm, "aclose"):
-                await llm.aclose()  # before the ledger closes: shutdown releases unsent items
+            await wait_for_runs(app.state, timeout=5)
+            # Before the ledger closes: shutdown releases unsent items.
+            for backend in (llm, converse_llm if converse_llm is not llm else None):
+                if hasattr(backend, "aclose"):
+                    await backend.aclose()
             for c in http_clients:
                 await c.aclose()
             if store is not None:
@@ -59,10 +66,15 @@ def create_app(
         title="codekb-local-bridge", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.settings = settings
+    for asked, used in renamed_models(settings.model_map):
+        logger.warning(
+            "BRIDGE_MODEL_MAP answers %s with %s: CodeKB shows and records the first name", asked, used
+        )
     app.state.store = store
     app.state.ledger = ledger
     app.state.embedder = embedder
     app.state.llm = llm
+    app.state.converse_llm = converse_llm
     app.state.now = now
     app.state.counters = collections.Counter()
     if getattr(llm, "batched", False):
@@ -94,19 +106,26 @@ def create_app(
     # Routes for real operations are registered here, before the catch-all.
     register_health_routes(app)
     register_bedrock_routes(app)
+    register_converse_routes(app)
     register_vector_routes(app)
+    register_kms_routes(app, _unknown_operation)
     _register_catch_all(app)
     return app
+
+
+def _unknown_operation(request: Request) -> JSONResponse:
+    op = f"{request.method} {request.url.path}"
+    state = request.app.state
+    state.counters["unknown"] += 1
+    state.unknown_ops.append(op)
+    logger.warning("unsupported operation: %s", op)
+    return aws_error_response("UnsupportedOperation", f"Operation not supported by the bridge: {op}", 501)
 
 
 def _register_catch_all(app: FastAPI) -> None:
     @app.api_route("/{rest:path}", methods=ALL_METHODS, include_in_schema=False)
     async def _unknown(request: Request, rest: str) -> JSONResponse:
-        op = f"{request.method} {request.url.path}"
-        app.state.counters["unknown"] += 1
-        app.state.unknown_ops.append(op)
-        logger.warning("unsupported operation: %s", op)
-        return aws_error_response("UnsupportedOperation", f"Operation not supported by the bridge: {op}", 501)
+        return _unknown_operation(request)
 
 
 def app_from_env() -> FastAPI:
@@ -153,6 +172,11 @@ def app_from_env() -> FastAPI:
         )
     else:
         llm = AnthropicBackend(settings.anthropic_key_file, settings.max_concurrency)
+    # Chat and overviews always use the synchronous API, also when analyses go out in batches,
+    # and have their own concurrency limit: a batch can hold every analysis slot for hours.
+    converse_llm = llm
+    if settings.llm_backend != "bedrock":
+        converse_llm = AnthropicBackend(settings.anthropic_key_file, settings.converse_concurrency)
     return create_app(
         settings,
         store=VectorStore(settings.database_url, settings.embed_dimension, settings.embed_model),
@@ -166,6 +190,7 @@ def app_from_env() -> FastAPI:
             embed_client,
         ),
         llm=llm,
+        converse_llm=converse_llm,
         run_startup_checks=True,
         http_clients=tuple(clients),
     )

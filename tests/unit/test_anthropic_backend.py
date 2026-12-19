@@ -163,7 +163,7 @@ def test_non_streaming_path_does_not_exist():
     import bridge.llm.anthropic_backend as mod
 
     src = inspect.getsource(mod)
-    assert "messages.create" not in src
+    assert src.count("messages.create(") == src.count("messages.create(**kwargs, stream=True)")
     assert "messages.stream" in src
 
 

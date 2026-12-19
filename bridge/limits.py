@@ -1,5 +1,6 @@
 """Model allowlist, max_tokens cap and the pre-request token estimate."""
 
+import re
 import time
 
 from .config import Settings
@@ -33,7 +34,8 @@ def check_max_tokens(body: dict, settings: Settings) -> None:
 
 
 def estimate_tokens(body_bytes: int, max_tokens: int) -> int:
-    # Roughly 3 bytes per input token, plus the full output allowance: an upper bound.
+    # Roughly 3 bytes per input token, plus the full output allowance. Usually high, but not an
+    # upper bound: long prompts full of code have come out about 20% above it.
     return body_bytes // 3 + max_tokens
 
 
@@ -42,3 +44,21 @@ def usage_tokens(response: dict) -> int:
     usage = response.get("usage") or {}
     keys = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
     return sum(int(usage.get(k) or 0) for k in keys)
+
+
+def _model_name(model_id: str) -> str | None:
+    """The Claude model an ID stands for, without region prefix, version and date; None when the ID
+    does not say (an ARN of an application inference profile)."""
+    name = model_id.rsplit("/", 1)[-1]
+    name = re.sub(r"^(?:[a-z-]+\.)?anthropic\.", "", name)
+    name = re.sub(r":\d+$", "", name)
+    name = re.sub(r"-v\d+$", "", name)
+    name = re.sub(r"-(?:\d{8}|latest)$", "", name)
+    return name if name.startswith("claude-") else None
+
+
+def renamed_models(model_map: dict[str, str]) -> list[tuple[str, str]]:
+    """Entries that answer with another model than the one CodeKB asked for. An entry where either ID
+    does not name a Claude model cannot be compared and is left out."""
+    pairs = [(k, v) for k, v in model_map.items() if _model_name(k) and _model_name(v)]
+    return [(k, v) for k, v in pairs if _model_name(k) != _model_name(v)]

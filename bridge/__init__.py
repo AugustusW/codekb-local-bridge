@@ -1,3 +1,3 @@
 """codekb-local-bridge: AWS-compatible endpoints for an unmodified awslabs/codekb."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"

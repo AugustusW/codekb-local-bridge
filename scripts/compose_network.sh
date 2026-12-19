@@ -42,3 +42,14 @@ compose_check_bridge_host() {
   echo "'docker compose up -d' (see CHANGELOG, Upgrading)." >&2
   return 1
 }
+
+# The directory with the secret files. Compose also reads BRIDGE_SECRETS_DIR from .env, so look
+# there too: the scripts and compose must use one directory. Run from the repository root.
+bridge_secrets_dir() {
+  local dir="${BRIDGE_SECRETS_DIR:-}"
+  if [ -z "$dir" ] && [ -f .env ]; then
+    dir="$(sed -n 's/^BRIDGE_SECRETS_DIR=//p' .env | tail -1 | tr -d "\"'\r")"
+    dir="${dir/#\~/$HOME}"
+  fi
+  echo "${dir:-$HOME/.config/codekb-bridge}"
+}

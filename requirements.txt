@@ -8,3 +8,5 @@ psycopg-pool==3.3.4
 pgvector==0.5.1
 # Same versions as CodeKB v1.2.1's uv.lock (compat/codekb.json), used to verify SigV4.
 botocore==1.43.106
+# AES-GCM for the emulated KMS (bridge/kms.py); the standard library has none. Checked 2026-12-19.
+cryptography==51.0.1

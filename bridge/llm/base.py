@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -33,6 +33,15 @@ class ForwardResult:
     headers: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ForwardStream:
+    """A streamed 2xx answer. The caller must await aclose()."""
+
+    status: int
+    chunks: AsyncIterator[bytes]
+    aclose: Callable[[], Awaitable[None]]
+
+
 class ForwardError(Exception):
     """The forward failed without an HTTP answer. `sent` says whether the request may have
     reached the upstream (and so may have been billed)."""
@@ -50,6 +59,12 @@ class PassthroughBackend(Protocol):
     name: str
     passthrough: bool
 
-    async def forward(self, model_id: str, raw: bytes, headers: Mapping[str, str]) -> ForwardResult: ...
+    async def forward(
+        self, model_id: str, raw: bytes, headers: Mapping[str, str], operation: str = "invoke"
+    ) -> ForwardResult: ...
+
+    async def open_forward(
+        self, model_id: str, raw: bytes, headers: Mapping[str, str], operation: str
+    ) -> ForwardResult | ForwardStream: ...
 
     async def check(self) -> None: ...

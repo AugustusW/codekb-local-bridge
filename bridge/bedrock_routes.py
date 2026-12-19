@@ -74,7 +74,7 @@ def _forward_usage(result) -> int | None:
     return None
 
 
-def _parse(raw: bytes, *, strict_keys: bool = False) -> dict:
+def parse_body(raw: bytes, *, strict_keys: bool = False) -> dict:
     try:
         body = json.loads(
             raw,
@@ -89,6 +89,40 @@ def _parse(raw: bytes, *, strict_keys: bool = False) -> dict:
     if not isinstance(body, dict):
         raise AwsError("ValidationException", "Request body must be a JSON object", 400)
     return body
+
+
+def build_payload(state, body: dict) -> dict:
+    """What the Claude API receives: no anthropic_version, no stripped fields, redacted."""
+    settings = state.settings
+    payload = {k: v for k, v in body.items() if k != "anthropic_version" and k not in settings.strip_fields}
+    if settings.redaction:
+        payload, counts = redact_messages(payload)
+        if counts:
+            state.counters["redaction.requests"] += 1
+            logger.info("redaction %s", ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
+    return payload
+
+
+def forward_refusal(result, model_id: str, target: str) -> Response:
+    """The answer for a forwarded request that Amazon Bedrock did not accept."""
+    error_type = result.headers.get("x-amzn-errortype") or (
+        "InternalServerException"
+        if result.status >= 500
+        else "ThrottlingException"
+        if result.status == 429
+        else "ValidationException"
+    )
+    if 300 <= result.status < 400:
+        # Redirects are not followed (the signature must not travel); report as unavailable.
+        logger.warning("forward model=%s target=%s -> redirect %d", model_id, target, result.status)
+        raise AwsError("ServiceUnavailableException", "Amazon Bedrock answered with a redirect", 503)
+    logger.warning("forward model=%s target=%s -> %s %d", model_id, target, error_type, result.status)
+    return Response(
+        content=result.body,
+        status_code=result.status,
+        media_type=result.headers.get("content-type", "application/json"),
+        headers={"x-amzn-ErrorType": error_type},
+    )
 
 
 async def reserve_or_undo(ledger, day: str, tokens: int, daily_limit: int, total_limit: int) -> int | None:
@@ -121,7 +155,7 @@ def register_bedrock_routes(app: FastAPI) -> None:
         # Forwarded bodies go out as sent, so what the limits check must be what the upstream
         # reads: a key given twice could pass one value here and another there.
         passthrough = kind == "claude" and getattr(state.llm, "passthrough", False)
-        body = _parse(raw, strict_keys=passthrough)
+        body = parse_body(raw, strict_keys=passthrough)
         if kind == "embed":
             return await _embed(state, model_id, body)
         if passthrough:
@@ -129,19 +163,6 @@ def register_bedrock_routes(app: FastAPI) -> None:
         if getattr(state.llm, "batched", False):
             return await _batch(state, model_id, target, body, len(raw))
         return await _claude(state, model_id, target, body, len(raw))
-
-    def _payload(state, body: dict) -> dict:
-        """What the Claude API receives: no anthropic_version, no stripped fields, redacted."""
-        settings = state.settings
-        payload = {
-            k: v for k, v in body.items() if k != "anthropic_version" and k not in settings.strip_fields
-        }
-        if settings.redaction:
-            payload, counts = redact_messages(payload)
-            if counts:
-                state.counters["redaction.requests"] += 1
-                logger.info("redaction %s", ", ".join(f"{k}={v}" for k, v in sorted(counts.items())))
-        return payload
 
     async def _batch(state, model_id: str, target: str, body: dict, body_bytes: int) -> JSONResponse:
         """The reservation belongs to the batch item, which settles it whether or not this caller
@@ -154,7 +175,7 @@ def register_bedrock_routes(app: FastAPI) -> None:
             raise AwsError(
                 "ValidationException", f"{unsupported[0]} is not supported by the batch backend", 400
             )
-        payload = _payload(state, body)
+        payload = build_payload(state, body)
         backend = state.llm
         response = backend.cached(target, payload)
         if response is None:
@@ -281,24 +302,7 @@ def register_bedrock_routes(app: FastAPI) -> None:
                     logger.warning("forward model=%s reservation kept (estimate=%d)", model_id, estimate)
         if not 200 <= result.status < 300:
             state.counters[f"bedrock.invoke.forward_error.{result.status}"] += 1
-            error_type = result.headers.get("x-amzn-errortype") or (
-                "InternalServerException"
-                if result.status >= 500
-                else "ThrottlingException"
-                if result.status == 429
-                else "ValidationException"
-            )
-            if 300 <= result.status < 400:
-                # Redirects are not followed (the signature must not travel); report as unavailable.
-                logger.warning("forward model=%s target=%s -> redirect %d", model_id, target, result.status)
-                raise AwsError("ServiceUnavailableException", "Amazon Bedrock answered with a redirect", 503)
-            logger.warning("forward model=%s target=%s -> %s %d", model_id, target, error_type, result.status)
-            return Response(
-                content=result.body,
-                status_code=result.status,
-                media_type=result.headers.get("content-type", "application/json"),
-                headers={"x-amzn-ErrorType": error_type},
-            )
+            return forward_refusal(result, model_id, target)
         state.counters["bedrock.invoke.forward"] += 1
         logger.info("forward model=%s target=%s bytes=%d -> %d", model_id, target, len(raw), result.status)
         extra = {
@@ -333,7 +337,7 @@ def register_bedrock_routes(app: FastAPI) -> None:
             settled = False
             sent = False
             try:
-                payload = _payload(state, body)
+                payload = build_payload(state, body)
                 sent = True
                 response = await state.llm.invoke(target, payload)
                 tokens = usage_tokens(response)

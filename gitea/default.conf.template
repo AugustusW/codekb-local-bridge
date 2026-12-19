@@ -1,0 +1,82 @@
+# Generated from gitea/default.conf.template; only GITEA_URL is filled in.
+#
+# Everything is decided on $request_uri, the line as the client sent it. nginx matches locations on a
+# decoded path but forwards the original one, so matching there could let something else through.
+# A name is letters, digits, "_", "." and "-", and does not start with ".".
+
+# API paths of the three services CodeKB knows, and what they are in Gitea.
+map $request_uri $gitea_api {
+    default "";
+    "~^/api/v[34]/user$" /api/v1/user;
+    "~^/rest/api/1\.0/inbox/pull-requests/count$" /api/v1/user;
+    "~^/api/v3/repos/(?<o1>[\w-][\w.-]*)/(?<r1>[\w-][\w.-]*)$" /api/v1/repos/$o1/$r1;
+    "~^/api/v4/projects/(?<o2>[\w-][\w.-]*)%2[Ff](?<r2>[\w-][\w.-]*)$" /api/v1/repos/$o2/$r2;
+    "~^/rest/api/1\.0/projects/(?<o3>[\w-][\w.-]*)/repos/(?<r3>[\w-][\w.-]*)$" /api/v1/repos/$o3/$r3;
+}
+
+# Reading with git, nothing else. This stops an accidental push; what a token may do is up to Gitea.
+map "$request_method $request_uri" $gitea_git {
+    default 0;
+    "~^GET /[\w-][\w.-]*/[\w-][\w.-]*/info/refs\?service=git-upload-pack$" 1;
+    "~^POST /[\w-][\w.-]*/[\w-][\w.-]*/git-upload-pack$" 1;
+}
+
+# GitLab clients send the token in a header of their own.
+map $http_private_token $gitea_authorization {
+    default "token $http_private_token";
+    "" $http_authorization;
+}
+
+# No query string and no headers: either could hold a token. Switched on per server, because the
+# image's nginx.conf logs the full request line at the level above.
+log_format gitea '$time_iso8601 $request_method $uri $status $body_bytes_sent';
+server_tokens off;
+
+proxy_http_version 1.1;
+proxy_set_header Connection "";
+proxy_set_header Authorization $gitea_authorization;
+proxy_set_header PRIVATE-TOKEN "";
+# Gitea can be set up to believe these.
+proxy_set_header X-WEBAUTH-USER "";
+proxy_set_header X-WEBAUTH-EMAIL "";
+proxy_set_header X-WEBAUTH-FULLNAME "";
+proxy_set_header X-HTTP-Method-Override "";
+# Large repositories: stream both ways, and wait while Gitea packs.
+proxy_buffering off;
+proxy_request_buffering off;
+client_max_body_size 0;
+proxy_read_timeout 600s;
+proxy_send_timeout 600s;
+# For an https Gitea.
+proxy_ssl_verify on;
+proxy_ssl_verify_depth 4;
+proxy_ssl_trusted_certificate /tmp/gitea-ca.pem;
+proxy_ssl_server_name on;
+
+server {
+    listen 80 default_server;
+    access_log /dev/stdout gitea;
+
+    location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+    }
+    location / {
+        if ($gitea_api = "") { return 404; }
+        if ($request_method != GET) { return 405; }
+        rewrite ^ $gitea_api? break;
+        proxy_pass ${GITEA_URL};
+    }
+}
+
+server {
+    listen 443 ssl default_server;
+    access_log /dev/stdout gitea;
+    ssl_certificate /etc/gitea-proxy/tls.crt;
+    ssl_certificate_key /etc/gitea-proxy/tls.key;
+
+    location / {
+        if ($gitea_git = 0) { return 404; }
+        proxy_pass ${GITEA_URL};
+    }
+}

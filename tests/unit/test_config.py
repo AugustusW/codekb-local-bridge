@@ -74,3 +74,54 @@ def test_redaction_only_off_disables(base_env):
 def test_strip_fields_parsed(base_env):
     s = load_settings({**base_env, "BRIDGE_STRIP_FIELDS": "output_config, thinking"})
     assert s.strip_fields == ("output_config", "thinking")
+
+
+KMS_ARN = "arn:aws:kms:us-east-1:000000000000:key/codekb-git-credentials"
+
+
+def _kms_env(base_env, tmp_path, content, arn=KMS_ARN):
+    f = tmp_path / "kms"
+    f.write_text(content)
+    return {**base_env, "BRIDGE_KMS_KEY_FILE": str(f), "BRIDGE_KMS_KEY_ARN": arn}
+
+
+def test_kms_is_off_by_default(base_env):
+    s = load_settings(base_env)
+    assert (s.kms_key, s.kms_key_arn) == (None, None)
+
+
+def test_kms_key_is_read_and_kept_out_of_repr(base_env, tmp_path):
+    s = load_settings(_kms_env(base_env, tmp_path, "0f" * 32 + "\n"))
+    assert s.kms_key == b"\x0f" * 32
+    assert s.kms_key_arn == KMS_ARN
+    assert repr(s.kms_key) not in repr(s)
+
+
+@pytest.mark.parametrize("given", ["BRIDGE_KMS_KEY_FILE", "BRIDGE_KMS_KEY_ARN"])
+def test_kms_half_configured_names_the_missing_setting(base_env, tmp_path, given):
+    env = _kms_env(base_env, tmp_path, "0f" * 32)
+    missing = ({"BRIDGE_KMS_KEY_FILE", "BRIDGE_KMS_KEY_ARN"} - {given}).pop()
+    del env[missing]
+    with pytest.raises(ConfigError, match=f"{missing} is not set"):
+        load_settings(env)
+
+
+def test_kms_missing_file_hints_at_the_compose_file_order(base_env):
+    env = {**base_env, "BRIDGE_KMS_KEY_FILE": "/nonexistent/kms", "BRIDGE_KMS_KEY_ARN": KMS_ARN}
+    with pytest.raises(ConfigError, match="compose.kms.yaml after compose.bedrock.yaml"):
+        load_settings(env)
+
+
+@pytest.mark.parametrize("content", ["ab" * 31 + "c", "ab" * 32 + "c", "ab" * 33, "zz" * 32, "ab " * 32])
+def test_kms_key_must_be_64_hex_digits(base_env, tmp_path, content):
+    with pytest.raises(ConfigError, match="64 hexadecimal digits") as e:
+        load_settings(_kms_env(base_env, tmp_path, content))
+    assert content.strip() not in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "arn", ["alias/x", "arn:aws:kms:us-east-1:123:key/x", "arn:aws:s3:us-east-1:000000000000:key/x"]
+)
+def test_kms_arn_must_be_a_key_arn(base_env, tmp_path, arn):
+    with pytest.raises(ConfigError, match="BRIDGE_KMS_KEY_ARN"):
+        load_settings(_kms_env(base_env, tmp_path, "0f" * 32, arn))

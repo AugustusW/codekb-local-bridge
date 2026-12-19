@@ -19,7 +19,20 @@ cd "$ROOT"
 . "$ROOT/scripts/compose_network.sh"
 NETWORK="$(compose_front_network)" || exit 2
 compose_check_bridge_host "$ENV_FILE" || exit 2
+# With compose.gitea.yaml CodeKB gets a certificate and a git config: use the same ones here.
+GITEA=()
+if grep -Eq '^CODEKB_(GITHUB|GITLAB|BITBUCKET)_CUSTOM_HOST=https?://gitea\.internal([:/]|$)' "$ENV_FILE"; then
+  SECRETS_DIR="$(bridge_secrets_dir)"
+  for f in gitea_proxy.gitconfig gitea_proxy.crt; do  # docker run would create a directory instead
+    [ -f "$SECRETS_DIR/$f" ] || { echo "$SECRETS_DIR/$f not found; run scripts/init_storage.sh" >&2; exit 2; }
+  done
+  GITEA=(-e GIT_CONFIG_GLOBAL=/etc/gitea-proxy/gitconfig
+    -v "$SECRETS_DIR/gitea_proxy.gitconfig:/etc/gitea-proxy/gitconfig:ro"
+    -v "$SECRETS_DIR/gitea_proxy.crt:/etc/gitea-proxy/tls.crt:ro")
+fi
+# ${GITEA[@]+...}: bash 3.2 (macOS) calls an empty array unset.
 exec docker run --rm --entrypoint python3 --env-file "$ENV_FILE" --network "$NETWORK" \
+  ${GITEA[@]+"${GITEA[@]}"} \
   --add-host "$BUCKET.host.docker.internal:host-gateway" \
   -v "$ROOT/scripts/preflight.py:/tmp/preflight.py:ro" \
   "$IMAGE" /tmp/preflight.py

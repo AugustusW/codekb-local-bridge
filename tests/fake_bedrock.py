@@ -1,4 +1,4 @@
-"""A local stand-in for Amazon Bedrock's InvokeModel, as an httpx transport.
+"""A local stand-in for Amazon Bedrock's InvokeModel and Converse, as an httpx transport.
 
 It records what it receives (raw path, headers, body bytes) and checks the SigV4 signature by
 re-signing with the same credentials. That catches a wrong secret, a wrong service or region,
@@ -7,6 +7,7 @@ not an independent oracle for how the request is built: tests/unit/test_bedrock_
 compares the bridge's requests with those of the real boto3 client for that.
 """
 
+import asyncio
 import json
 from dataclasses import dataclass, field
 
@@ -34,6 +35,25 @@ def anthropic_reply(text="bedrock text", usage=(100, 20)) -> dict:
     }
 
 
+class _Chunks(httpx.AsyncByteStream):
+    """A streamed body. Pauses (until the reader gives up) or fails after n chunks."""
+
+    def __init__(self, fake: "FakeBedrock"):
+        self.fake = fake
+
+    async def __aiter__(self):
+        for n, chunk in enumerate([*self.fake.chunks, None]):
+            if n == self.fake.pause_after:
+                await asyncio.sleep(30)
+            if n == self.fake.drop_after:
+                raise httpx.ReadError("connection lost")
+            if chunk is not None:
+                yield chunk
+
+    async def aclose(self):
+        self.fake.closed += 1
+
+
 @dataclass
 class Received:
     raw_path: str
@@ -53,6 +73,10 @@ class FakeBedrock:
     body: bytes | None = None
     response_headers: dict[str, str] = field(default_factory=dict)
     raise_exc: Exception | None = None
+    chunks: list[bytes] | None = None  # a streamed answer instead of `body`
+    pause_after: int | None = None
+    drop_after: int | None = None
+    closed: int = 0
     received: list[Received] = field(default_factory=list)
 
     def transport(self) -> httpx.MockTransport:
@@ -103,6 +127,9 @@ class FakeBedrock:
                 headers={"x-amzn-ErrorType": "InvalidSignatureException"},
                 json={"message": "The request signature we calculated does not match"},
             )
+        if self.chunks is not None:
+            stream_type = {"content-type": "application/vnd.amazon.eventstream"}
+            return httpx.Response(self.status, headers=stream_type, stream=_Chunks(self))
         content = self.body if self.body is not None else json.dumps(anthropic_reply()).encode()
         headers = {"content-type": "application/json", **self.response_headers}
         return httpx.Response(self.status, headers=headers, content=content)

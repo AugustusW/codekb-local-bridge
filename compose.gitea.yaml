@@ -1,0 +1,82 @@
+# Adds a small nginx, so that CodeKB can read repositories from your own Gitea by URL:
+#   COMPOSE_FILE=compose.yaml:compose.kms.yaml:compose.gitea.yaml     (in the .env next to compose.yaml)
+# CodeKB knows GitHub, GitLab and Bitbucket. The proxy answers their API paths with Gitea's API and
+# serves git over https as https://gitea.internal/OWNER/REPOSITORY, on the compose network only.
+# Saving a token needs compose.kms.yaml too. Run scripts/init_storage.sh first: it creates the
+# certificate. The settings for codekb.env are in README.md, "Repositories on your own Gitea".
+
+services:
+  gitea-proxy:
+    image: nginx:1.30.9-alpine
+    restart: "no"
+    environment:
+      # Your Gitea as seen from a container: scheme, host and port, without a path.
+      GITEA_URL: ${GITEA_URL:-http://host.docker.internal:3000}
+    volumes:
+      - type: bind
+        source: ./gitea/default.conf.template
+        target: /etc/nginx/templates/default.conf.template
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ./gitea/05-gitea-url.envsh
+        target: /docker-entrypoint.d/05-gitea-url.envsh
+        read_only: true
+        bind: {create_host_path: false}
+      # For an https Gitea whose certificate is not from a public authority.
+      - type: bind
+        source: ${GITEA_CA_FILE:-./gitea/no-extra-ca.txt}
+        target: /etc/gitea-proxy/extra-ca.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${BRIDGE_SECRETS_DIR:-~/.config/codekb-bridge}/gitea_proxy.crt
+        target: /etc/gitea-proxy/tls.crt
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${BRIDGE_SECRETS_DIR:-~/.config/codekb-bridge}/gitea_proxy.key
+        target: /etc/gitea-proxy/tls.key
+        read_only: true
+        bind: {create_host_path: false}
+    read_only: true
+    tmpfs:
+      - /etc/nginx/conf.d
+      - /var/cache/nginx
+      - /run
+      - /tmp
+    # Root reads the 0600 key (DAC_READ_SEARCH), then the workers drop to the nginx user.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_READ_SEARCH, SETGID, SETUID]
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      front:
+        aliases:
+          - gitea.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  codekb:
+    environment:
+      GIT_CONFIG_GLOBAL: /etc/gitea-proxy/gitconfig
+    volumes:
+      - type: bind
+        source: ${BRIDGE_SECRETS_DIR:-~/.config/codekb-bridge}/gitea_proxy.gitconfig
+        target: /etc/gitea-proxy/gitconfig
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${BRIDGE_SECRETS_DIR:-~/.config/codekb-bridge}/gitea_proxy.crt
+        target: /etc/gitea-proxy/tls.crt
+        read_only: true
+        bind: {create_host_path: false}
+    depends_on:
+      gitea-proxy:
+        condition: service_healthy
