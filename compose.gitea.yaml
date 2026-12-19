@@ -3,7 +3,7 @@
 # CodeKB knows GitHub, GitLab and Bitbucket. The proxy answers their API paths with Gitea's API and
 # serves git over https as https://gitea.internal/OWNER/REPOSITORY, on the compose network only.
 # Saving a token needs compose.kms.yaml too. Run scripts/init_storage.sh first: it creates the
-# certificate. The settings for codekb.env are in README.md, "Repositories on your own Gitea".
+# certificate. The settings for codekb.env are in docs/sources.md, "Repositories on your own Gitea".
 
 services:
   gitea-proxy:

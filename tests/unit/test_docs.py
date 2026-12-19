@@ -60,3 +60,35 @@ def test_every_place_names_the_same_version():
     assert released == version
     minor = version.rsplit(".", 1)[0]
     assert f"| {minor}.x (latest release)" in (ROOT / "SECURITY.md").read_text()
+
+
+def _prose(path):
+    return re.sub(r"```.*?```", "", path.read_text(), flags=re.S)
+
+
+def _anchors(path):
+    """The anchors GitHub gives a file's headings."""
+    found = set()
+    for heading in re.findall(r"^#+ (.*)$", _prose(path), flags=re.M):
+        text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", heading).lower()
+        found.add(re.sub(r"[^\w\- ]", "", text).replace(" ", "-"))
+    return found
+
+
+def test_links_between_documents_resolve():
+    checked = 0
+    for source in [
+        ROOT / "README.md",
+        ROOT / "SECURITY.md",
+        ROOT / "CHANGELOG.md",
+        *(ROOT / "docs").glob("*.md"),
+    ]:
+        for link in re.findall(r"\]\(([^)\s]+)\)", _prose(source)):
+            if re.match(r"https?:|mailto:", link):
+                continue
+            name, _, anchor = link.partition("#")
+            target = source.parent / name if name else source
+            assert target.exists(), (source.name, link)
+            assert not anchor or anchor in _anchors(target), (source.name, link)
+            checked += 1
+    assert checked > 20

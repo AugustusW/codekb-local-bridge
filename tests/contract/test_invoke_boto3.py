@@ -214,6 +214,13 @@ def test_reservation_released_on_rate_limit(bridge):
     assert c.ledger.day_total(utc_day(c.app.state.now())) == 0
 
 
+def test_reservation_kept_when_the_answer_had_begun(bridge):
+    c = bridge(llm=FakeLLM(error=LLMError("rate_limit", "slow down", started=True)))
+    with pytest.raises(c.exceptions.ThrottlingException):
+        invoke(c, request(max_tokens=1000))
+    assert c.ledger.day_total(utc_day(c.app.state.now())) >= 1000
+
+
 def test_reservation_taken_only_once_a_slot_is_free(bridge):
     """Requests waiting for a concurrency slot hold no reservation (pre-pr-review M3)."""
     gate = threading.Event()

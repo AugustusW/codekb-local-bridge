@@ -13,6 +13,7 @@ A = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"  # 32 lowercase hex
 SAMPLES = {  # pragma: allowlist secret
     "aws_access_key_id": "AKIA" + "IOSFODNN7EXAMPLE",
     "aws_secret_access_key": 'aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"',
+    "aws_secret_access_key_assigned": "AWS_SECRET_ACCESS_KEY=" + "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
     "artifactory_token": "AKCp8kq1234567890abcdefXYZ",
     "artifactory_password": "AP6xYz123456789abcd",
     "azure_storage_key": "AccountKey=" + "Ab1+" * 21 + "Ab==",
@@ -50,7 +51,11 @@ SAMPLES = {  # pragma: allowlist secret
     + "\n-----END "
     + "RSA PRIVATE KEY-----",
 }
-SECRET_PART = {"basic_auth_password": "s3cretPassw0rd", "azure_storage_key": "Ab1+Ab1+Ab1+"}
+SECRET_PART = {
+    "aws_secret_access_key_assigned": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",  # pragma: allowlist secret
+    "basic_auth_password": "s3cretPassw0rd",
+    "azure_storage_key": "Ab1+Ab1+Ab1+",
+}
 
 
 def codekb_prompt(code: str) -> str:

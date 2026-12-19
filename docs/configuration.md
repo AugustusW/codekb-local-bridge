@@ -45,6 +45,79 @@ Required settings have no default; the bridge refuses to start without them.
 | `BRIDGE_CONVERSE_CACHE` | `on` or `off`. Adds Claude prompt caching to chat requests that use tools, which send the whole conversation again on every step. Cached tokens cost less but count in full towards the token limits. | `on` | `off` |
 | `BRIDGE_REDACTION` | Secret redaction before prompts leave the machine. `off` disables it. | `on` | |
 
+## Choosing the model
+
+The example files use **Claude Sonnet 5.5** for everything: analysis, chat and overviews. CodeKB's
+web page shows the models in use but cannot change them; the model is set in two files, and both
+must name the same one:
+
+1. `codekb.env` chooses the model, by its Amazon Bedrock name:
+
+   ```sh
+   CODEKB_BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-5-5
+   ```
+
+2. `.env.bridge` lists the models CodeKB may use, each with its Claude API name. A model that is
+   not listed is refused with a 400, so a wrong setting cannot spend money on a model you did not
+   allow:
+
+   ```sh
+   BRIDGE_MODEL_MAP={"us.anthropic.claude-sonnet-5-5":"claude-sonnet-5-5"}
+   ```
+
+To change the model, change both, then apply them, the bridge first:
+
+```sh
+docker compose up -d bridge
+docker compose --profile codekb up -d codekb
+```
+
+| Model | In `codekb.env` | In `BRIDGE_MODEL_MAP` | Input / output, USD per million tokens |
+|---|---|---|---|
+| Claude Haiku 5.5 | `us.anthropic.claude-haiku-5-5` | `claude-haiku-5-5` | 0.10 / 0.50 (prompts over 100,000 tokens: 0.50 / 2.50) |
+| **Claude Sonnet 5.5** (default) | `us.anthropic.claude-sonnet-5-5` | `claude-sonnet-5-5` | 2 / 10 |
+| Claude Opus 5.5 | `us.anthropic.claude-opus-5-5` | `claude-opus-5-5` | 4 / 20 |
+
+Claude API prices on 2026-12-19; see [current prices](https://claude.com/pricing). **The bridge's
+limits count tokens, not money**, so set them again when you change the model. If every token were
+output, the example's 2,000,000 tokens a day would cost 20 USD with Sonnet 5.5, 40 USD with
+Opus 5.5 and at most 5 USD with Haiku 5.5. That is the ceiling; what you pay depends on the share
+of output, which includes the model's thinking.
+
+**Set a money limit at Anthropic as well.** Create a workspace for this bridge in the Claude
+Console, set its monthly spend limit on the [Spend limits](https://platform.claude.com/spending/spend-limits)
+page, and use an API key that belongs to that workspace. That limit is in USD and holds whatever
+model you choose; the bridge's token limits are a second guard that stops a runaway day earlier.
+
+Full analyses, chat and overviews have so far been run with Haiku 5.5 only (see
+[Testing](testing.md)). With Sonnet 5.5 only CodeKB's start-up check (three
+short calls) has been run, and with Opus 5.5 nothing yet, so start with a small repository.
+
+To use another model for one feature, set any of these in `codekb.env` and add the model to the
+map: `CODEKB_SUMMARIZATION_MODEL_ID` (analysis), `CODEKB_CHAT_MODEL_ID`,
+`CODEKB_OVERVIEW_MODEL_ID`. For example, analysis with Haiku and the rest with Sonnet:
+
+```sh
+# codekb.env
+CODEKB_BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-5-5
+CODEKB_SUMMARIZATION_MODEL_ID=us.anthropic.claude-haiku-5-5
+
+# .env.bridge (one line)
+BRIDGE_MODEL_MAP={"us.anthropic.claude-sonnet-5-5":"claude-sonnet-5-5","us.anthropic.claude-haiku-5-5":"claude-haiku-5-5"}
+```
+
+`scripts/analyze_zip.sh` starts CodeKB from `examples/codekb.env.example`, not from your
+`codekb.env`. To analyse with another model, change that file or point `CODEKB_ENV_TEMPLATE` at a
+copy of it.
+
+Keep both sides of each map entry on the same model. The bridge would accept
+`{"us.anthropic.claude-opus-4-6-v1":"claude-haiku-5-5"}`, but CodeKB would then show and record
+Opus 4.6 while Haiku answers. The bridge logs a warning at startup when an entry does this, except
+when one side is an ARN that does not contain the model's name.
+
+With the `bedrock` backend the right-hand side is a Bedrock name too; see
+[Bedrock backend](#bedrock-backend).
+
 ## Private GitHub repositories (emulated KMS)
 
 `compose.kms.yaml` sets both. Without them the bridge refuses KMS requests and CodeKB cannot save
@@ -61,7 +134,7 @@ them again.
 
 ## Your own Gitea (`compose.gitea.yaml`)
 
-Set these in `.env` next to `compose.yaml`. Steps: [README](../README.md#repositories-on-your-own-gitea).
+Set these in `.env` next to `compose.yaml`. Steps: [Repositories on your own Gitea](sources.md#repositories-on-your-own-gitea).
 
 | Variable | What it does | Default |
 |---|---|---|
@@ -77,6 +150,14 @@ After a change run `docker compose up -d gitea-proxy`. If your Gitea gets anothe
 bridge's signatures with those of the boto3 `bedrock-runtime` client. With
 `BRIDGE_LLM_BACKEND=bedrock` the bridge re-signs each Claude request with the credentials below
 and forwards it to Amazon Bedrock unchanged.
+
+To use it, put the AWS credential in a 0600 file, set the region, access key ID (for an IAM key
+pair) and a model map of Bedrock inference profile IDs in `.env.bridge`, and start the stack with
+the override:
+
+```sh
+docker compose -f compose.yaml -f compose.bedrock.yaml up -d
+```
 
 | Variable | What it does | Default | Example |
 |---|---|---|---|
@@ -138,6 +219,11 @@ With `BRIDGE_LLM_BACKEND=batch` the bridge collects the Claude requests that arr
 one [Message Batch](https://platform.claude.com/docs/en/build-with-claude/batch-processing),
 waits for it to finish and answers each waiting request. Batch usage costs half the standard
 price.
+
+**It is slow.** CodeKB summarises one call-graph depth at a time and waits for the whole depth
+before starting the next, so each depth waits for one batch: an analysis can take tens of minutes
+to hours, and a batch can take up to 24 hours. Chat and overviews do not wait for a batch: they use
+the Claude API directly, at full price.
 
 | Variable | What it does | Default |
 |---|---|---|
@@ -262,9 +348,10 @@ The bridge counts Claude tokens in a SQLite ledger (`bridge_state` volume).
 - **On success** the reservation is replaced by the API's reported usage: input + output (which
   includes thinking) + cache writes + cache reads.
 - **Released** (counts nothing) when the request was refused before it was processed: invalid
-  request, bad API key, the API's own 429, or a failure before the request was sent.
-- **Kept at the estimate** when the outcome is unknown: timeout, API 5xx, or the client
-  disconnecting after the request was sent. The API may have billed it, so the ledger errs high.
+  request, bad API key, the API's own 429, or a failure before the request was sent. This also holds
+  when the API reports such an error inside the stream, as long as the answer had not begun.
+- **Kept at the estimate** when the outcome is unknown: timeout, API 5xx, the client
+  disconnecting after the request was sent, or any error after the answer began. The API may have billed it, so the ledger errs high.
 - **Days are UTC.** In Taipei (UTC+8) the day turns over at 08:00.
 - **Tokens, not money.** Cache reads cost much less than input tokens but count the same here.
   The limits are a conservative token ceiling, not an exact bill.

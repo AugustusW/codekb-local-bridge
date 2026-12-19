@@ -52,6 +52,17 @@ RULES: tuple[Rule, ...] = (
         group=1,
         upstream=("AWSKeyDetector", 1),
     ),
+    # The same key as configuration writes it: .env, ~/.aws/credentials, YAML, Dockerfile, the AWS
+    # CLI's JSON, and the name/value pairs of Kubernetes and ECS. Quotes may be missing, so it must
+    # follow the name directly and be exactly 40 characters. 40 hex digits are a git commit, not a key.
+    _r(
+        "aws_secret_access_key_assigned",
+        r"(?:aws.{0,20}?(?:key|pwd|pw|password|pass|token)[\w-]{0,20}|secret_?access_?key)"
+        r"[\"']?(?:[ \t]*[=:][ \t]*|[ \t]+|,?\s{0,80}[\"']?value[\"']?[ \t]*[=:][ \t]*)[\"']?"
+        r"(?![0-9a-f]{40}(?![0-9a-z/+]))([0-9a-z/+]{40})(?![0-9a-z/+=])",
+        _I,
+        group=1,
+    ),
     # Upstream consumes the leading/trailing separator; lookarounds keep the context intact.
     _r(
         "artifactory_token",
@@ -129,7 +140,12 @@ RULES: tuple[Rule, ...] = (
         upstream=("SlackDetector", 1),
     ),
     _r("square_oauth_secret", r"sq0csp-[0-9A-Za-z\\\-_]{43}", upstream=("SquareOAuthDetector", 0)),
-    _r("stripe_key", r"(?:r|s)k_live_[0-9a-zA-Z]{24}", upstream=("StripeDetector", 0)),
+    # Upstream stops after 24 characters; newer keys are longer, and their rest would stay.
+    _r(
+        "stripe_key",
+        r"(?:r|s)k_live_[0-9a-zA-Z]{24,}",
+        adapted_from=("StripeDetector", 0, r"(?:r|s)k_live_[0-9a-zA-Z]{24}"),
+    ),
     # Upstream has no boundaries, so it also matches inside longer digit/word runs.
     _r(
         "telegram_bot_token",

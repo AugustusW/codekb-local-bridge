@@ -34,6 +34,13 @@ docker compose stop                # stop, keep data
 docker compose down                # stop and remove containers, keep data
 ```
 
+`scripts/preflight.sh` runs inside the CodeKB image with the
+same env file and checks, without any Claude call: that embeddings come back through the bridge,
+that every model set in it is in `BRIDGE_MODEL_MAP`, that the vector index exists with the
+embeddings' dimension, and that the file store accepts a write and refuses a wrong `IfMatch`
+with 412. It does not check that your Claude API key is valid or has credit. CodeKB writes vectors only after it has summarised
+every component, so a broken vector endpoint otherwise shows up after the model tokens are spent.
+
 Start CodeKB itself on the same network (it reads `codekb.env` next to `compose.yaml`):
 
 ```sh
@@ -72,7 +79,8 @@ python scripts/e2e_probe.py stats      # needs Python with boto3 and httpx (requ
 A signed request to `/_bridge/stats`. It returns:
 
 - `usage`: `day_total` (current UTC day) and `grand_total` (ledger lifetime);
-- `counters`: model calls, embeddings by backend, refusals by reason, redactions;
+- `counters`: model calls, embeddings by backend, refusals by reason, redactions, and
+  `body_too_large` (requests over 32 MB, refused unread);
 - `vector_rows`;
 - `unknown_ops`: calls the bridge does not serve, since the bridge started. Anything here means
   CodeKB used an API this release does not cover.

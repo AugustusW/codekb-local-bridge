@@ -129,12 +129,16 @@ class AnthropicBackend:
 
     async def invoke(self, model: str, body: dict) -> dict:
         kwargs = self._kwargs(model, body)
+        started = False
         async with self._semaphore:
             try:
                 async with self.client.messages.stream(**kwargs) as stream:
+                    async for event in stream:
+                        started = started or event.type == "message_start"
                     message = await stream.get_final_message()
             except anthropic.APIError as e:
-                raise map_sdk_error(e) from None
+                error = map_stream_error(e)
+                raise LLMError(error.kind, error.message, started=started) from None
         if message.stop_reason is None:
             raise LLMError("server", "The model API ended the answer early")
         return message.model_dump(mode="json", warnings=False)

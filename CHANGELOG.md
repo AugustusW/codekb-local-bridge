@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.2 (2026-12-19)
+
+- Security: AWS secret access keys are now redacted where configuration files hold them: `.env`,
+  `~/.aws/credentials`, YAML, Dockerfiles, the AWS CLI's JSON output, and Kubernetes or ECS name/value
+  pairs. Before, only a key in quotes on the same line as a name containing `aws` was, so the others were
+  sent to the Claude API. If you analysed code that contains such a key, replace the key.
+- Security: Stripe live keys are redacted to their end. Before, everything after the first 24 characters
+  following `sk_live_` or `rk_live_` was sent.
+- Security: a request body over 32 MB is refused with a 413 before it is read. The signature check needs the
+  whole body, so anything that could reach the port could fill the memory. New counter `body_too_large`.
+- Fixed: for analysis calls, an error the Claude API reports inside the stream is passed on as what it is
+  (a rate limit as 429, an invalid request as 400) instead of always as 503. The token reservation is
+  released for a refusal, unless the answer had already begun.
+- The README is down to what the bridge is and how to start it. Adding private code moved to
+  `docs/sources.md`, testing to `docs/testing.md`, and choosing the model to `docs/configuration.md`.
+- **Upgrading:** run `docker compose up -d --build bridge` with the compose files you use. No setting changes.
+
 ## 0.4.1 (2026-12-19)
 
 - Fixed: `compat/codekb.json` gave the ID of an x86_64 CodeKB image as the arm64 one. It now has both

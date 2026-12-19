@@ -249,3 +249,63 @@ def test_replacement_cutting_an_escape_falls_back_to_parsed_values():
     parsed = json.loads(new["messages"][0]["content"])
     assert parsed == {"code": PLACEHOLDER, "other": "keep"}
     assert counts["square_oauth_secret"] == 1
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "AWS_SECRET_ACCESS_KEY={}\n",  # .env
+        "export AWS_SECRET_ACCESS_KEY={}\n",
+        "[default]\naws_secret_access_key = {}\nregion = us-east-1\n",  # ~/.aws/credentials
+        "aws_secret_access_key: {}\n",  # YAML
+        "      - AWS_SECRET_ACCESS_KEY={}\n",
+        "secretAccessKey: {}\n",
+        "ENV AWS_SECRET_ACCESS_KEY {}\n",  # Dockerfile
+        "aws configure set aws_secret_access_key {}\n",
+        'docker run -e "AWS_SECRET_ACCESS_KEY={}" image\n',
+        "AWS_SECRET_ACCESS_KEY={}",  # end of the text
+        "- name: AWS_SECRET_ACCESS_KEY\n  value: {}\n",  # Kubernetes
+        '- name: AWS_SECRET_ACCESS_KEY\n  value: "{}"\n',
+        '"name": "AWS_SECRET_ACCESS_KEY",\n      "value": "{}"\n',  # ECS task definition
+        '"AccessKey": "x", "SecretAccessKey": "{}"\n',  # aws iam create-access-key
+        '"SecretAccessKey" : "{}"\n',
+        "secretAccessKey: '{}',\n",  # JavaScript
+    ],
+)
+def test_configured_aws_secret_is_replaced(template):
+    out, counts = redact_text(template.format(AWS_SECRET))
+    assert out == template.format(PLACEHOLDER)  # the name and the rest of the line stay
+    assert sum(counts.values()) == 1
+
+
+def test_configured_aws_secret_inside_json_source():
+    source = f"A=1\nAWS_SECRET_ACCESS_KEY={AWS_SECRET}\nB=2\n"
+    prompt = json.dumps({"files": [{"path": ".env", "source": source}]})
+    new, _ = redact_messages({"messages": [{"role": "user", "content": prompt}]})
+    parsed = json.loads(new["messages"][0]["content"])
+    assert parsed["files"][0]["source"] == f"A=1\nAWS_SECRET_ACCESS_KEY={PLACEHOLDER}\nB=2\n"
+
+
+@pytest.mark.parametrize(
+    "lookalike",
+    [
+        "aws_key_commit = 9b1d2f7c4e8a6b3d5f0e2c4a6b8d0f1e3a5c7b9d",  # git  # pragma: allowlist secret
+        "AWS_SECRET_ACCESS_KEY=${{ secrets.AWS_SECRET_ACCESS_KEY }}",
+        "AWS_SECRET_ACCESS_KEY=" + "A" * 41,  # longer than a key
+        "aws_secret_access_key = os.environ['AWS_SECRET_ACCESS_KEY']",
+        "- name: AWS_SECRET_ACCESS_KEY\n  valueFrom:\n    secretKeyRef:\n      name: " + "a" * 40,
+    ],
+)
+def test_aws_secret_lookalike_untouched(lookalike):
+    out, counts = redact_text(lookalike)
+    assert out == lookalike
+    assert not counts
+
+
+@pytest.mark.parametrize("length", [24, 34, 99, 240])
+@pytest.mark.parametrize("prefix", ["sk", "rk"])
+def test_stripe_key_is_replaced_to_its_end(prefix, length):
+    key = f"{prefix}_li" + "ve_" + ("51Ab3dEf7hIj" * 20)[:length]
+    out, counts = redact_text(f'stripe.api_key = "{key}"\n')
+    assert out == f'stripe.api_key = "{PLACEHOLDER}"\n'
+    assert counts["stripe_key"] == 1

@@ -6,12 +6,15 @@ LLM_ERROR_KINDS = ("validation", "auth", "rate_limit", "overloaded", "timeout", 
 
 
 class LLMError(Exception):
-    def __init__(self, kind: str, message: str):
+    """`started`: the answer had begun, so the input was processed and may have been billed."""
+
+    def __init__(self, kind: str, message: str, *, started: bool = False):
         if kind not in LLM_ERROR_KINDS:
             raise ValueError(f"unknown LLMError kind: {kind}")
         super().__init__(f"{kind}: {message}")
         self.kind = kind
         self.message = message
+        self.started = started
 
 
 class LLMBackend(Protocol):

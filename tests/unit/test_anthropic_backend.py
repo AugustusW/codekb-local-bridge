@@ -6,6 +6,8 @@ import pytest
 
 from bridge.errors import ConfigError
 from bridge.llm.anthropic_backend import AnthropicBackend, map_sdk_error
+from bridge.llm.base import LLMError
+from tests.fake_claude import FakeClaude, Turn
 
 REQ = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
 
@@ -143,12 +145,32 @@ async def test_upstream_error_is_mapped_and_not_retried(tmp_path):
         )
 
     b = _backend(tmp_path, handler)
-    from bridge.llm.base import LLMError
-
     with pytest.raises(LLMError) as e:
         await b.invoke("m", {"max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
     assert e.value.kind == "overloaded"
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "error_type,kind",
+    [
+        ("overloaded_error", "overloaded"),
+        ("rate_limit_error", "rate_limit"),
+        ("invalid_request_error", "validation"),
+        ("authentication_error", "auth"),
+        ("timeout_error", "timeout"),
+        ("api_error", "server"),
+    ],
+)
+@pytest.mark.parametrize("events,started", [(0, False), (1, True), (3, True)])
+async def test_invoke_maps_an_error_event_by_its_type(tmp_path, error_type, kind, events, started):
+    fake = FakeClaude(Turn(error_after=(events, error_type)))
+    key = tmp_path / "k"
+    key.write_text("sk-test\n")
+    b = AnthropicBackend(str(key), 1, client=fake.client())
+    with pytest.raises(LLMError) as e:
+        await b.invoke("m", {"max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    assert (e.value.kind, e.value.started) == (kind, started)
 
 
 def test_anthropic_backend_disables_sdk_retries(tmp_path):

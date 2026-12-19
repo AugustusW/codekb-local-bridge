@@ -346,7 +346,8 @@ def register_bedrock_routes(app: FastAPI) -> None:
             except LLMError as e:
                 # Refused before any processing, so nothing was billed: give the budget back.
                 # rate_limit: user decision 2026-12-18 (pre-pr-review I1, option A).
-                if e.kind in ("validation", "auth", "rate_limit"):
+                # An error after the answer began is different: the input may have been billed.
+                if e.kind in ("validation", "auth", "rate_limit") and not e.started:
                     await asyncio.to_thread(ledger.release, reservation)
                     settled = True
                 code, status = LLM_ERRORS[e.kind]

@@ -12,6 +12,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from .bedrock_routes import register_bedrock_routes
+from .body_limit import BodyLimit
 from .config import Settings
 from .converse_routes import register_converse_routes, wait_for_runs
 from .errors import AwsError, aws_error_response
@@ -77,6 +78,7 @@ def create_app(
     app.state.converse_llm = converse_llm
     app.state.now = now
     app.state.counters = collections.Counter()
+    app.add_middleware(BodyLimit, counters=app.state.counters)
     if getattr(llm, "batched", False):
         # Batch items finish after their callers may have gone: the backend settles them.
         llm.counters = app.state.counters
