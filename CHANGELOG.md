@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1 (2026-12-19)
+
+- Fixed: `compat/codekb.json` gave the ID of an x86_64 CodeKB image as the arm64 one. It now has both
+  (`local_image_id_amd64`, `local_image_id_arm64`). Nothing reads these fields; they are a record.
+- **Upgrading:** nothing is required. On a Mac with Apple silicon, a CodeKB image built before 0.3.0 is an
+  x86_64 one and runs emulated. `docker image inspect codekb:v1.2.1 --format '{{.Architecture}}'` says
+  `amd64` then. To replace it, run `scripts/fetch_codekb.sh` and recreate the CodeKB container; its data is
+  in the storage and stays.
+
 ## 0.4.0 (2026-12-19)
 
 - Agent chat and overviews work: the bridge serves Bedrock's `Converse` and `ConverseStream`.
